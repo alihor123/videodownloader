@@ -16,7 +16,6 @@ YDL_COMMON_OPTS = {
     "retries": 1,
     # Node запускает EJS из зависимости yt-dlp[default].
     "js_runtimes": {"node": {}},
-    "extractor_args": {"youtube": {"player_client": ["mweb"]}},
 }
 
 

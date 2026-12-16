@@ -84,10 +84,11 @@ class PlatformsTest(unittest.TestCase):
         stage, progress, _, _ = get_download_progress(data, "", "file")
         self.assertEqual((stage, progress), ("downloading_file", 49))
 
-    def test_youtube_uses_mweb_with_local_ejs(self):
-        """Проверяет настройки клиента YouTube и локального выполнения JavaScript."""
+    def test_youtube_uses_default_clients_with_local_ejs(self):
+        """Проверяет автоматический выбор клиентов YouTube и локальное выполнение JavaScript."""
         options = get_info_ydl_opts()
-        self.assertEqual(options["extractor_args"]["youtube"]["player_client"], ["mweb"])
+        self.assertNotIn("player_client", options.get("extractor_args", {}).get("youtube", {}))
+        self.assertIn("node", options["js_runtimes"])
         self.assertNotIn("remote_components", options)
 
     def test_fractional_duration_from_twitter(self):
