@@ -400,10 +400,6 @@
     scroll-behavior: smooth;
 }
 
-.qualityList .qualityHeader {
-    margin: 12px 0 4px;
-}
-
 .qualityItem {
     flex-shrink: 0;
     display: flex;

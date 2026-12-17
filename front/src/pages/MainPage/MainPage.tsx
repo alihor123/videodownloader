@@ -1,4 +1,4 @@
-import { Fragment, type ChangeEvent, type KeyboardEvent } from 'react'
+import type { ChangeEvent, KeyboardEvent } from 'react'
 import styles from './MainPage.module.css'
 import Header from './Header/Header'
 import { useMediaController } from './useMediaController'
@@ -155,32 +155,28 @@ export default function MainPage() {
                     </div>
                   </div>
                   <div className={styles.qualityList}>
-                    {videoData.formats.map((format, index) => (
-                      <Fragment key={`${format.kind}-${format.height}-${format.label}`}>
-                        {format.kind === 'video_only' && videoData.formats[index - 1]?.kind !== 'video_only' && (
-                          <h3 className={styles.qualityHeader}>Видео без звука</h3>
-                        )}
-                        <button
-                          className={`${styles.qualityItem} ${selectedFormat === format ? styles.selected : ''}`}
-                          aria-pressed={selectedFormat === format}
-                          disabled={isDownloadBusy}
-                          onClick={() => setSelectedFormat(format)}
-                        >
-                          <div className={styles.itemDescription}>
-                            <div className={styles.res}>
-                              {format.label}
-                              {format.kind === 'video_only' && (
-                                <span className={styles.mutedIcon} role="img" aria-label="без звука" title="Без звука">
-                                  <SvgIcon svg={mutedIcon} />
-                                </span>
-                              )}
-                            </div>
-                            {format.size && <div className={styles.qualitySize}>{format.size}</div>}
-                            <div className={styles.format}>{format.ext}</div>
+                    {videoData.formats.map((format) => (
+                      <button
+                        key={`${format.kind}-${format.height}-${format.label}`}
+                        className={`${styles.qualityItem} ${selectedFormat === format ? styles.selected : ''}`}
+                        aria-pressed={selectedFormat === format}
+                        disabled={isDownloadBusy}
+                        onClick={() => setSelectedFormat(format)}
+                      >
+                        <div className={styles.itemDescription}>
+                          <div className={styles.res}>
+                            {format.label}
+                            {format.kind === 'video_only' && (
+                              <span className={styles.mutedIcon} role="img" aria-label="без звука" title="Без звука">
+                                <SvgIcon svg={mutedIcon} />
+                              </span>
+                            )}
                           </div>
-                          {format.fast && <div className={styles.fastBadge}>fast</div>}
-                        </button>
-                      </Fragment>
+                          {format.size && <div className={styles.qualitySize}>{format.size}</div>}
+                          <div className={styles.format}>{format.ext}</div>
+                        </div>
+                        {format.fast && <div className={styles.fastBadge}>fast</div>}
+                      </button>
                     ))}
                   </div>
                 </div>

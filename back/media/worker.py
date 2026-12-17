@@ -130,7 +130,7 @@ def get_fast_headers(format_data):
             if key.lower() in allowed and value}
 
 
-def probe_fast_source(url, headers, source_address="0.0.0.0", proxy_url=None):
+def probe_fast_source(url, headers, source_address="0.0.0.0", proxy_url=None, range_size=None):
     """Проверяет доступность прямого потока, запрашивая только его начало."""
     request_headers = dict(headers or {})
     request_headers["Range"] = "bytes=0-0"
@@ -140,6 +140,11 @@ def probe_fast_source(url, headers, source_address="0.0.0.0", proxy_url=None):
         with httpx.Client(follow_redirects=True, timeout=timeout, transport=transport) as client:
             with client.stream("GET", url, headers=request_headers) as response:
                 response.raise_for_status()
+                if range_size is not None and (
+                    response.status_code != 206
+                    or response.headers.get("Content-Range") != f"bytes 0-0/{range_size}"
+                ):
+                    return False
                 return bool(next(response.iter_bytes(64 * 1024), b""))
     except (httpx.HTTPError, OSError):
         return False
@@ -299,7 +304,13 @@ def main():
             raise ValueError("Источник не отдал цельный видеоформат")
         ext = media_format.get("ext") or "mp4"
         headers = get_fast_headers(media_format)
-        if not probe_fast_source(media_format["url"], headers, source_address, proxy_url):
+        # Длинные отдельные дорожки YouTube могут зависать при GET всего файла.
+        ranged = kind == "video_only" and platform["id"] == "youtube"
+        range_size = media_format.get("filesize") if ranged else None
+        if ranged and not (isinstance(range_size, int) and 0 < range_size <= payload["max_bytes"]):
+            emit("fallback", reason="Не удалось подтвердить размер прямого потока")
+            return
+        if not probe_fast_source(media_format["url"], headers, source_address, proxy_url, range_size):
             emit("fallback", reason="Прямой поток недоступен")
             raise ValueError("Прямой поток недоступен")
         emit("result", data={
@@ -312,6 +323,8 @@ def main():
             "title": title,
             "height": media_format.get("height"),
             "ext": ext,
+            "ranged": ranged,
+            "filesize": range_size,
         })
     else:
         directory = Path(payload["directory"])

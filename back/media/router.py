@@ -25,6 +25,7 @@ info_limiter = RateLimiter(settings.info_rate_limit_requests, settings.info_rate
 download_limiter = RateLimiter(settings.file_download_rate_limit_requests, settings.file_download_rate_limit_period_sec)
 fast_limiter = RateLimiter(settings.fast_download_rate_limit_requests, settings.fast_download_rate_limit_period_sec)
 cancel_limiter = RateLimiter(120, 60)
+FAST_RANGE_SIZE = 4 * 1024 * 1024
 
 
 def validate_url(url):
@@ -156,16 +157,36 @@ class ManagedFastResponse(StreamingResponse):
 
     async def chunks(self, url, headers, source_address, proxy_url):
         """Передаёт порции от источника через выбранный IP и закрывает соединение при выходе."""
-        timeout = httpx.Timeout(settings.media_task_timeout_sec)
+        filesize = self.task.result["filesize"] if self.task.result.get("ranged") else None
+        timeout = httpx.Timeout(20 if filesize else settings.media_task_timeout_sec)
         transport = httpx.AsyncHTTPTransport(local_address=source_address, proxy=proxy_url)
         async with httpx.AsyncClient(follow_redirects=True, timeout=timeout, transport=transport) as client:
-            async with client.stream("GET", url, headers=headers) as response:
-                response.raise_for_status()
-                async for chunk in response.aiter_bytes(256 * 1024):
-                    if self.task.cancel.is_set():
-                        return
-                    yield chunk
-                self.finished = True
+            for start in range(0, filesize or 1, FAST_RANGE_SIZE):
+                if self.task.cancel.is_set():
+                    return
+                if filesize:
+                    end = min(start + FAST_RANGE_SIZE, filesize) - 1
+                    request_headers = {**headers, "Range": f"bytes={start}-{end}", "Accept-Encoding": "identity"}
+                else:
+                    request_headers = headers
+                async with client.stream("GET", url, headers=request_headers) as response:
+                    response.raise_for_status()
+                    if filesize and (
+                        response.status_code != 206
+                        or response.headers.get("Content-Range") != f"bytes {start}-{end}/{filesize}"
+                    ):
+                        raise RuntimeError("Источник вернул неверный диапазон файла")
+                    received = 0
+                    async for chunk in response.aiter_bytes(256 * 1024):
+                        if self.task.cancel.is_set():
+                            return
+                        received += len(chunk)
+                        if filesize and received > end - start + 1:
+                            raise RuntimeError("Источник прислал лишние данные")
+                        yield chunk
+                    if filesize and received != end - start + 1:
+                        raise RuntimeError("Источник не передал весь диапазон файла")
+            self.finished = True
 
     async def __call__(self, scope, receive, send):
         """Управляет прямой передачей, отменой, очисткой и записью статистики успеха."""

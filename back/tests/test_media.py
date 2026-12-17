@@ -13,7 +13,7 @@ from fastapi import HTTPException
 
 from app import app
 from config import BASE_DIR, settings
-from media.router import InfoRequest, ManagedFileResponse, get_info
+from media.router import InfoRequest, ManagedFastResponse, ManagedFileResponse, get_info
 from media import tasks as manager
 from media.platforms import detect_platform, normalize_platform_url
 from media.formats import build_format_list, format_duration, format_filesize, select_fast_format
@@ -352,6 +352,31 @@ class PlatformsTest(unittest.TestCase):
                     "https://youtube.com@localhost/a", "https://youtube.com:8000/a", "not a url"]:
             with self.subTest(url=url), self.assertRaises(ValueError):
                 detect_platform(url)
+
+
+class FastStreamingTest(unittest.IsolatedAsyncioTestCase):
+    async def test_video_only_download_streams_all_ranges(self):
+        media = b"abcdefghij"
+        ranges = []
+
+        def upstream(request):
+            ranges.append(request.headers["Range"])
+            start, end = map(int, ranges[-1].removeprefix("bytes=").split("-"))
+            return httpx.Response(206, headers={"Content-Range": f"bytes {start}-{end}/{len(media)}"},
+                                  content=media[start:end + 1])
+
+        url = "https://cdn.example/video.mp4"
+        task = manager.MediaTask(uuid4(), url="https://youtu.be/example",
+                                 result={"url": url, "filename": "test.mp4", "ranged": True, "filesize": len(media)})
+        response = ManagedFastResponse(task)
+        with patch("media.router.FAST_RANGE_SIZE", 4), patch(
+            "media.router.httpx.AsyncHTTPTransport", return_value=httpx.MockTransport(upstream)
+        ):
+            chunks = [chunk async for chunk in response.body_iterator]
+        self.assertEqual(b"".join(chunks), media)
+        self.assertEqual(ranges, ["bytes=0-3", "bytes=4-7", "bytes=8-9"])
+        self.assertEqual(response.headers["Content-Length"], str(len(media)))
+        self.assertTrue(response.finished)
 
 
 class CancellationTest(unittest.IsolatedAsyncioTestCase):
