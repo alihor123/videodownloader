@@ -40,7 +40,7 @@ async def get_info(body: InfoRequest, request: Request, client_ip: str = Depends
     """Один запрос метаданных; при разрыве соединения worker тоже останавливается."""
     validate_url(body.url)
     task = create_task(body.url, mode="info", task_id=body.task_id, ip=client_ip,
-                       user_agent=request.headers.get("user-agent"))
+                       user_agent=request.headers.get("user-agent"), include_video_only=body.include_video_only)
     try:
         while task.status not in {"ready", "failed", "cancelled", "completed"}:
             if await request.is_disconnected():

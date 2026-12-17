@@ -33,13 +33,18 @@ async function main() {
   const tasks = new Map()
   const cancellations = []
   let downloadCreates = 0
+  let requestedFormat
   let infoStatusRequests = 0
   let delayCreate = true
   let sendNextDownload = false
   const info = { title: 'Проверочное видео', uploader: 'Автор', duration: '0:12', views: '100',
     thumbnail: 'data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" width="160" height="90"><rect width="160" height="90" fill="%23df102c"/></svg>',
     platform: 'vk', platform_name: 'VK Видео', url: 'https://vk.com/video-1_2',
-    formats: [{ height: 720, kind: 'video', label: '720p', ext: 'mp4', size: '~2 MB', fast: false }] }
+    formats: [
+      { height: 720, kind: 'video', label: '720p', ext: 'mp4', size: '~2 MB', fast: false },
+      { height: 128, kind: 'audio', label: 'Audio Medium', ext: 'mp3', size: '~1 MB', fast: false },
+      { height: 720, kind: 'video_only', label: '720p', ext: 'mp4', size: '~1 MB', fast: true },
+    ] }
   await page.unroute('**/api/**')
   await page.route('**/api/**', async route => {
     const request = route.request()
@@ -53,7 +58,12 @@ async function main() {
     if (request.method() === 'POST') {
       const body = request.postDataJSON()
       if (delayCreate) await new Promise(resolve => setTimeout(resolve, 1000))
-      if (!path.endsWith('/info')) downloadCreates += 1
+      if (path.endsWith('/info')) {
+        assert.equal(body.include_video_only, true)
+      } else {
+        requestedFormat = body.format
+        downloadCreates += 1
+      }
       const task = tasks.get(body.task_id) || {
         task_id: body.task_id,
         status: path.endsWith('/info') ? 'ready' : sendNextDownload ? 'ready' : 'running',
@@ -95,7 +105,7 @@ async function main() {
   assert.equal(infoStatusRequests, 0)
   console.log('PASS: metadata search uses one POST without status polling')
 
-  const selectedQuality = page.getByRole('button', { name: /720p/ })
+  const selectedQuality = page.getByRole('button', { name: /720p/ }).first()
   const selectedAppearance = await selectedQuality.evaluate(element => {
     const style = getComputedStyle(element)
     return { shadow: style.boxShadow, border: style.borderColor, background: style.backgroundColor }
@@ -111,12 +121,20 @@ async function main() {
   assert.notEqual(selectedAppearance.background, 'rgba(0, 0, 0, 0)')
   assert.deepEqual(selectedHoverAppearance, selectedAppearance)
   console.log('PASS: selected quality keeps its colored background without a border on hover')
+  const silent = page.getByRole('button', { name: /720p без звука/ })
+  assert.equal(await page.getByRole('heading', { name: 'Видео без звука' }).count(), 1)
+  await silent.click()
+  assert.equal(await silent.getAttribute('aria-pressed'), 'true')
+  assert.equal(await selectedQuality.getAttribute('aria-pressed'), 'false')
+  assert.equal(await page.locator('button[aria-pressed=true]').count(), 1)
   await page.getByRole('button', { name: 'Скачать', exact: true }).click()
   await page.getByText('Скачиваем файл...', { exact: true }).waitFor()
   await page.getByRole('button', { name: 'Отменить', exact: true }).click()
   await page.getByText('Загрузка отменена', { exact: true }).waitFor()
   assert.equal(tasks.get(cancellations.at(-1)).status, 'cancelled')
-  console.log('PASS: download cancel waits for server acknowledgment')
+  assert.deepEqual(requestedFormat, { height: 720, kind: 'video_only', fast: true })
+  console.log('PASS: silent video selected independently and download cancellation acknowledged')
+  await selectedQuality.click()
 
   await page.getByRole('button', { name: 'Скачать', exact: true }).click()
   await page.getByText('Скачиваем файл...', { exact: true }).waitFor()

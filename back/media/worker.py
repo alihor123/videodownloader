@@ -219,12 +219,12 @@ def main():
                     last_reported_progress = progress
                 emit("progress", stage=stage, progress=progress)
 
+    kind = payload.get("kind", "video")
+    if kind not in {"video", "audio", "video_only"}:
+        raise ValueError("Некорректный тип медиаформата")
     if payload["mode"] in {"info", "fast"}:
         opts = get_info_ydl_opts()
     else:
-        kind = payload.get("kind", "video")
-        if kind not in {"video", "audio"}:
-            raise ValueError("Некорректный тип медиаформата")
         ext = get_output_ext(payload["height"], kind)
         opts = get_download_ydl_opts(payload["height"], ext,
                                      str(Path(payload["directory"]) / "output.%(ext)s"), progress_hook, kind)
@@ -276,7 +276,7 @@ def main():
     if not info or info.get("_type") in {"playlist", "multi_video"} or info.get("is_live"):
         raise ValueError("Нужна ссылка на отдельное опубликованное видео")
     if payload["mode"] == "info":
-        formats = build_format_list(info)
+        formats = build_format_list(info, include_video_only=payload.get("include_video_only", False))
         if not formats:
             raise ValueError("Нет доступных форматов для скачивания")
         # Все загрузки проходят через управляемый worker, включая цельные MP4.
@@ -287,13 +287,17 @@ def main():
                              "duration": format_duration(duration) if duration else None,
                              "views": format_views(view_count) if view_count is not None else None,
                              "formats": formats, "platform": platform["id"], "platform_name": platform["name"], "url": payload["url"]})
-    elif payload["mode"] == "fast":
-        media_format = select_fast_format(info, payload["height"])
+        return
+
+    title = get_safe_title(info)
+    if kind == "video_only":
+        title += " - без звука"
+    if payload["mode"] == "fast":
+        media_format = select_fast_format(info, payload["height"], kind)
         if media_format is None:
             emit("fallback", reason="Источник не отдал цельный видеоформат")
             raise ValueError("Источник не отдал цельный видеоформат")
         ext = media_format.get("ext") or "mp4"
-        title = get_safe_title(info)
         headers = get_fast_headers(media_format)
         if not probe_fast_source(media_format["url"], headers, source_address, proxy_url):
             emit("fallback", reason="Прямой поток недоступен")
@@ -315,7 +319,7 @@ def main():
         files = [path for path in candidates if path.suffix in {".mp4", ".mp3", ".webm", ".mkv", ".m4a"} and ".f" not in path.stem]
         if len(files) != 1:
             raise ValueError("Готовый файл не найден после обработки")
-        emit("result", data={"filename": files[0].name, "title": get_safe_title(info)})
+        emit("result", data={"filename": files[0].name, "title": title})
 
 
 if __name__ == "__main__":

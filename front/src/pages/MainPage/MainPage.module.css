@@ -400,6 +400,10 @@
     scroll-behavior: smooth;
 }
 
+.qualityList .qualityHeader {
+    margin: 12px 0 4px;
+}
+
 .qualityItem {
     flex-shrink: 0;
     display: flex;
@@ -444,6 +448,18 @@
     color: var(--text-main);
     font-weight: 800;
     font-size: 15px;
+}
+
+.mutedIcon {
+    display: inline-flex;
+    margin-left: 6px;
+    color: var(--text-main);
+    line-height: 0;
+}
+
+.mutedIcon svg {
+    width: 16px;
+    height: 16px;
 }
 
 .qualitySize,

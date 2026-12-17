@@ -9,7 +9,7 @@ const guide = fs.readFileSync(path.join(root, 'src/pages/MainPage/ServiceGuide.t
 const index = fs.readFileSync(path.join(root, 'index.html'), 'utf8')
 
 assert.match(types, /queue_position\?: number \| null/)
-assert.match(types, /kind: 'video' \| 'audio'/)
+assert.match(types, /kind: 'video' \| 'audio' \| 'video_only'/)
 assert.match(types, /delivery_mode\?: 'fast' \| 'file'/)
 assert.match(controller, /LOST_TASK_MESSAGE/)
 assert.match(controller, /error\.status === 404/)

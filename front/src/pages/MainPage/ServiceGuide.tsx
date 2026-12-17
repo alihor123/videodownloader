@@ -89,7 +89,7 @@ export default function ServiceGuide() {
         </GuideStep>
         <StepArrow />
         <GuideStep icon={qualityIcon} title="Выберите качество">
-          Найдите видео и выберите подходящее качество или аудиоформат.
+          Выберите видео со звуком, аудио или видео без звука, если оно доступно.
         </GuideStep>
         <StepArrow />
         <GuideStep icon={downloadIcon} title="Скачайте файл">

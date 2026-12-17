@@ -41,7 +41,7 @@ def get_download_ydl_opts(height, file_ext, download_path, progress_hook, kind="
             "preferredcodec": file_ext,
             "preferredquality": str(height),
         }]
-    else:
+    elif kind == "video":
         options["merge_output_format"] = "mp4"
         options["postprocessor_args"] = {"ffmpeg": ["-c:v", "copy", "-c:a", "aac"]}
     return options

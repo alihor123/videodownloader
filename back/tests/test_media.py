@@ -22,7 +22,7 @@ from media.worker import (
     get_download_progress, get_platform_cookie_file, get_proxy_error_kind, get_user_error,
     is_proxy_or_ip_error, probe_fast_source, should_retry_without_youtube_cookies,
 )
-from media.ytdlp import get_info_ydl_opts
+from media.ytdlp import get_download_ydl_opts, get_info_ydl_opts
 
 
 async def wait_for_condition(condition, timeout):
@@ -141,6 +141,44 @@ class PlatformsTest(unittest.TestCase):
         info = {"formats": [{"height": 360, "vcodec": "avc1", "acodec": "none", "ext": "mp4"}]}
         formats = build_format_list(info, extra_fast_heights={360})
         self.assertTrue(formats[0]["fast"])
+
+    def test_silent_video_is_opt_in_and_follows_audio(self):
+        """Размер отдельной дорожки не включает звук, у Shorts показываем короткую сторону."""
+        video = {"width": 720, "height": 1280, "ext": "mp4", "vcodec": "avc1", "acodec": "none",
+                 "url": "https://cdn/video.mp4", "filesize": 2 * 1024 ** 2}
+        info = {"formats": [
+            video, {**video, "ext": "webm", "vcodec": "vp9", "tbr": 5000},
+            {**video, "width": 360, "height": 640, "ext": "webm", "vcodec": "vp9"},
+            {"acodec": "aac", "vcodec": "none", "abr": 128, "filesize": 1024 ** 2},
+        ]}
+        original = build_format_list(info)
+        self.assertEqual([item["kind"] for item in original], ["video", "video", "audio"])
+        formats = build_format_list(info, include_video_only=True)
+        self.assertEqual(formats[:-2], original)
+        self.assertEqual(formats[-2]["label"], "360p")
+        self.assertEqual(formats[-2]["ext"], "webm")
+        self.assertEqual(formats[-1], {"height": 1280, "kind": "video_only", "label": "720p",
+                                      "ext": "mp4", "size": "~2 MB", "fast": True})
+        self.assertIs(select_fast_format(info, "1280", "video_only"), video)
+        self.assertIsNone(select_fast_format(info, "1280"))
+
+    def test_video_only_never_falls_back_to_sound(self):
+        """При недоступности прямой ссылки выбираем только видео той же высоты."""
+        muxed = {"height": 720, "ext": "mp4", "vcodec": "avc1", "acodec": "aac", "url": "https://cdn/full"}
+        info = {"formats": [muxed, {**muxed, "acodec": None}, {**muxed, "acodec": "none", "has_drm": True},
+                            {**muxed, "acodec": "none", "height": 360}]}
+        options = get_download_ydl_opts("720", None, "output.%(ext)s", None, "video_only")
+        self.assertNotIn("postprocessors", options)
+        self.assertNotIn("merge_output_format", options)
+        self.assertEqual(list(options["format"](info)), [])
+        self.assertIs(select_fast_format(info, 720), muxed)
+        playlist = {**muxed, "acodec": "none", "protocol": "m3u8_native"}
+        info["formats"].append(playlist)
+        self.assertIsNone(select_fast_format(info, 720, "video_only"))
+        self.assertEqual(list(options["format"](info)), [playlist])
+        formats = build_format_list(info, include_video_only=True)
+        self.assertEqual(formats[-1]["kind"], "video_only")
+        self.assertFalse(formats[-1]["fast"])
 
     def test_fast_selector_requires_exact_height(self):
         """Проверяет отказ быстрого выбора, если точная высота формата отсутствует."""

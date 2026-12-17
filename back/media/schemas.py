@@ -4,20 +4,25 @@ from uuid import UUID
 from pydantic import BaseModel, Field
 
 
-class InfoRequest(BaseModel):
-    """Данные запроса информации о видео с необязательным идентификатором задачи."""
+class MediaRequest(BaseModel):
+    """Ссылка на ролик и необязательный идентификатор задачи."""
     url: str = Field(min_length=1, max_length=2048)
     task_id: UUID | None = None
+
+
+class InfoRequest(MediaRequest):
+    """Дополнительные дорожки запрашивают только клиенты с поддержкой видео без звука."""
+    include_video_only: bool = False
 
 
 class DownloadFormat(BaseModel):
     """Параметры выбранного качества, типа медиа и режима скачивания."""
     height: int = Field(ge=1, le=4320)
     fast: bool = False
-    kind: Literal["video", "audio"] = "video"
+    kind: Literal["video", "audio", "video_only"] = "video"
 
 
-class DownloadRequest(InfoRequest):
+class DownloadRequest(MediaRequest):
     """Данные для создания задачи скачивания видео или аудио."""
     format: DownloadFormat
 

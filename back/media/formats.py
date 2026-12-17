@@ -34,19 +34,44 @@ def is_fast_direct_format(format_data):
             format_data.get("protocol") in {None, "http", "https"})
 
 
+def is_video_only(item):
+    """Отсутствие звука должно быть явно подтверждено источником."""
+    return (has_video_stream(item) and item.get("acodec") == "none"
+            and item.get("ext") in {"mp4", "webm"} and item.get("url")
+            and not item.get("has_drm"))
+
+
+def is_direct_stream(item):
+    """Плейлисты и фрагменты должен собрать yt-dlp."""
+    return (item.get("protocol") in {None, "http", "https"} and not item.get("fragments")
+            and item["url"].startswith(("http://", "https://")))
+
+
+def video_only_priority(item):
+    """Предпочитаем прямую передачу, затем совместимый MP4 с H.264."""
+    return (is_direct_stream(item), item["ext"] == "mp4", item["vcodec"].startswith("avc"),
+            item.get("tbr") or 0, get_filesize(item))
+
+
+def select_video_only(formats, height):
+    """Прямой и обычный режимы выбирают одну и ту же дорожку без звука."""
+    candidates = (item for item in formats if item.get("height") == int(height) and is_video_only(item))
+    return max(candidates, key=video_only_priority, default=None)
+
+
 def get_fast_format_heights(info):
     """Высоты форматов, которые можно передать браузеру без ffmpeg."""
     return {item["height"] for item in info.get("formats", [])
             if item.get("height") and is_fast_direct_format(item)}
 
 
-def select_fast_format(info, height):
-    """Выбирает цельный формат с точной запрошенной высотой для быстрой передачи.
-
-    Раздельные дорожки не подходят: быстрая передача их не объединяет.
-    Если точной высоты нет, возвращает None для обычного скачивания.
-    При совпадении высоты предпочитает MP4, затем больший битрейт и размер.
-    """
+def select_fast_format(info, height, kind="video"):
+    """Передаёт один готовый поток с нужным составом дорожек и точной высотой."""
+    if kind == "video_only":
+        item = select_video_only(info.get("formats", []), height)
+        return item if item and is_direct_stream(item) else None
+    if kind != "video":
+        return None
     try:
         requested = int(height)
     except (TypeError, ValueError):
@@ -145,7 +170,9 @@ def get_audio_download_bitrate(height):
 
 
 def get_output_ext(height, kind="video"):
-    """Выбирает расширение результата: MP3 для аудио и MP4 для видео."""
+    """Для видео без звука оставляем исходный контейнер."""
+    if kind == "video_only":
+        return None
     return "mp3" if kind == "audio" else "mp4"
 
 
@@ -162,6 +189,13 @@ def get_download_format(height, kind="video"):
     """Формирует селектор yt-dlp с запасными вариантами для выбранного качества."""
     if kind == "audio":
         return f"bestaudio[abr<={height}]/bestaudio"
+    if kind == "video_only":
+        def select(context):
+            item = select_video_only(context["formats"], height)
+            if item:
+                yield item
+
+        return select
     height_filter = get_video_height_range_filter(height)
     return (
         f"best{height_filter}[ext=mp4]/"
@@ -171,9 +205,10 @@ def get_download_format(height, kind="video"):
     )
 
 
-def build_format_list(info, extra_fast_heights=()):
+def build_format_list(info, extra_fast_heights=(), *, include_video_only=False):
     """Собирает варианты видео и аудио для клиента, объединяя одинаковое отображаемое качество."""
     video_by_quality = {}
+    silent_by_quality = {}
     fast_by_height = get_fast_format_heights(info) | set(extra_fast_heights)
     audio_by_quality = {}
     max_audio_size = 0
@@ -184,6 +219,10 @@ def build_format_list(info, extra_fast_heights=()):
             display_height = get_display_height(format_data)
             if not selector_height or not display_height:
                 continue
+            if include_video_only and selector_height <= 4320 and is_video_only(format_data):
+                current = silent_by_quality.get(display_height)
+                if current is None or video_only_priority(format_data) > video_only_priority(current):
+                    silent_by_quality[display_height] = format_data
             # Выбираем один лучший поток на видимое качество: 540p не должен стать вторым 720p.
             previous = video_by_quality.get(display_height)
             if previous is None or (get_filesize(format_data), format_data.get("tbr") or 0) > (
@@ -212,6 +251,11 @@ def build_format_list(info, extra_fast_heights=()):
     for quality, media_format in sorted(audio_by_quality.items(), key=lambda item: get_audio_bitrate(item[1])):
         formats.append({"height": get_audio_bitrate(media_format), "kind": "audio", "label": quality, "ext": "mp3",
                         "size": format_filesize(get_filesize(media_format)), "fast": False})
+
+    for display_height, item in sorted(silent_by_quality.items()):
+        formats.append({"height": item["height"], "kind": "video_only", "label": f"{display_height}p",
+                        "ext": item["ext"], "size": format_filesize(get_filesize(item)),
+                        "fast": is_direct_stream(item)})
     return formats
 
 
