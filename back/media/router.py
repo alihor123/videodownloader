@@ -1,10 +1,12 @@
 import asyncio
+import hmac
 import logging
 import mimetypes
 from uuid import UUID
+import os
 import httpx
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from fastapi.responses import StreamingResponse
 
 from config import settings
@@ -13,7 +15,7 @@ from proxies.statistics import add_proxy_download_success
 from media.schemas import DownloadRequest, InfoRequest
 from media.platforms import detect_platform
 from media.tasks import (
-    cancel_task, cleanup_directory, create_task, get_task, serialize_task,
+    TASKS, cancel_task, cleanup_directory, create_task, get_task, serialize_task,
 )
 from proxies.pool import get_proxy_url
 from rate_limiter import RateLimiter
@@ -21,11 +23,51 @@ from media.formats import build_content_disposition
 
 
 media_router = APIRouter()
+telegram_router = APIRouter()
 info_limiter = RateLimiter(settings.info_rate_limit_requests, settings.info_rate_limit_period_sec)
 download_limiter = RateLimiter(settings.file_download_rate_limit_requests, settings.file_download_rate_limit_period_sec)
 fast_limiter = RateLimiter(settings.fast_download_rate_limit_requests, settings.fast_download_rate_limit_period_sec)
 cancel_limiter = RateLimiter(120, 60)
 FAST_RANGE_SIZE = 4 * 1024 * 1024
+
+
+async def require_telegram_user(authorization: str | None = Header(default=None),
+                               x_telegram_user_id: str | None = Header(default=None)):
+    secret = settings.telegram_api_secret
+    if not secret or not authorization or not hmac.compare_digest(authorization.encode(), f"Bearer {secret}".encode()):
+        raise HTTPException(401, "Неверная авторизация")
+    if not x_telegram_user_id or not x_telegram_user_id.isdecimal() or len(x_telegram_user_id) > 16:
+        raise HTTPException(400, "Неверный X-Telegram-User-Id")
+    return x_telegram_user_id
+
+
+def owned_task(task_id, user_id=None):
+    task = get_task(task_id, touch=False)
+    if task.telegram_user_id != user_id:
+        raise HTTPException(404, "Задача не найдена")
+    return get_task(task_id)
+
+
+def create_download_task(body, request, client_ip, telegram_user_id=None):
+    validate_url(body.url)
+    return create_task(body.url, height=body.format.height, task_id=body.task_id,
+                       requested_fast=body.format.fast, ip=client_ip,
+                       user_agent=request.headers.get("user-agent"), kind=body.format.kind,
+                       telegram_user_id=telegram_user_id)
+
+
+def download_response(task):
+    if task.status != "ready" or task.mode != "download":
+        raise HTTPException(409, "Файл ещё не готов или загрузка уже завершена")
+    if task.delivery_mode == "fast":
+        task.status = task.stage = "sending"
+        return ManagedFastResponse(task)
+    path = task.directory / task.result["filename"]
+    if not path.is_file():
+        raise HTTPException(410, "Срок хранения файла истёк")
+    response = ManagedFileResponse(task, path)
+    task.status = task.stage = "sending"
+    return response
 
 
 def validate_url(url):
@@ -39,9 +81,14 @@ def validate_url(url):
 @media_router.post("/info")
 async def get_info(body: InfoRequest, request: Request, client_ip: str = Depends(info_limiter)):
     """Один запрос метаданных; при разрыве соединения worker тоже останавливается."""
+    return await lookup_info(body, request, client_ip)
+
+
+async def lookup_info(body, request, client_ip, user_id=None):
     validate_url(body.url)
     task = create_task(body.url, mode="info", task_id=body.task_id, ip=client_ip,
-                       user_agent=request.headers.get("user-agent"), include_video_only=body.include_video_only)
+                       user_agent=request.headers.get("user-agent"), include_video_only=user_id is None and body.include_video_only,
+                       telegram_user_id=user_id)
     try:
         while task.status not in {"ready", "failed", "cancelled", "completed"}:
             if await request.is_disconnected():
@@ -58,23 +105,24 @@ async def get_info(body: InfoRequest, request: Request, client_ip: str = Depends
 async def create_download(body: DownloadRequest, request: Request):
     """Проверяет лимит и ссылку, создаёт задачу и возвращает её состояние."""
     client_ip = (fast_limiter if body.format.fast else download_limiter)(request)
-    validate_url(body.url)
     # Fast и file задачи расходятся по отдельным очередям после создания.
-    task = create_task(body.url, height=body.format.height, task_id=body.task_id,
-                       requested_fast=body.format.fast, ip=client_ip,
-                       user_agent=request.headers.get("user-agent"), kind=body.format.kind)
+    task = create_download_task(body, request, client_ip)
     return serialize_task(task)
 
 
 @media_router.get("/download-tasks/{task_id}")
 async def status(task_id: UUID):
     """Возвращает текущее состояние задачи и обновляет время обращения клиента."""
-    return serialize_task(get_task(task_id))
+    task = owned_task(task_id)
+    return serialize_task(task)
 
 
 @media_router.delete("/download-tasks/{task_id}")
 async def cancel(task_id: UUID, client_ip: str = Depends(cancel_limiter)):
     """Отменяет задачу и возвращает состояние после завершения её работы."""
+    task = TASKS.get(task_id)
+    if task is not None and task.telegram_user_id is not None:
+        raise HTTPException(404, "Задача не найдена")
     return serialize_task(await cancel_task(task_id))
 
 
@@ -223,15 +271,59 @@ class ManagedFastResponse(StreamingResponse):
 @media_router.get("/download-tasks/{task_id}/download")
 async def download(task_id: UUID):
     """Проверяет готовность задачи и выбирает передачу файла или прямого потока."""
-    task = get_task(task_id)
-    if task.status != "ready" or task.mode != "download":
-        raise HTTPException(409, "Файл ещё не готов или загрузка уже завершена")
-    if task.delivery_mode == "fast":
-        task.status = task.stage = "sending"
-        return ManagedFastResponse(task)
-    path = task.directory / task.result["filename"]
-    if not path.is_file():
-        raise HTTPException(410, "Срок хранения файла истёк")
-    response = ManagedFileResponse(task, path)
-    task.status = task.stage = "sending"
-    return response
+    task = owned_task(task_id)
+    return download_response(task)
+
+
+@telegram_router.post("/info")
+async def telegram_info(body: InfoRequest, request: Request, user_id: str = Depends(require_telegram_user)):
+    key = f"telegram:{user_id}"
+    info_limiter.check(key)
+    return await lookup_info(body, request, key, user_id)
+
+
+@telegram_router.post("/download-tasks")
+async def telegram_create_download(body: DownloadRequest, request: Request,
+                                   user_id: str = Depends(require_telegram_user)):
+    if body.format.kind == "video_only":
+        raise HTTPException(400, "В Telegram доступно только видео со звуком и MP3")
+    key = f"telegram:{user_id}"
+    (fast_limiter if body.format.fast else download_limiter).check(key)
+    task = create_download_task(body, request, key, user_id)
+    return serialize_task(task, "/api/telegram")
+
+
+@telegram_router.get("/download-tasks/{task_id}")
+async def telegram_status(task_id: UUID, user_id: str = Depends(require_telegram_user)):
+    return serialize_task(owned_task(task_id, user_id), "/api/telegram")
+
+
+@telegram_router.delete("/download-tasks/{task_id}")
+async def telegram_cancel(task_id: UUID, user_id: str = Depends(require_telegram_user)):
+    cancel_limiter.check(f"telegram:{user_id}")
+    if task_id in TASKS:
+        owned_task(task_id, user_id)
+    return serialize_task(await cancel_task(task_id, telegram_user_id=user_id), "/api/telegram")
+
+
+@telegram_router.get("/download-tasks/{task_id}/download")
+async def telegram_download(task_id: UUID, user_id: str = Depends(require_telegram_user)):
+    task = owned_task(task_id, user_id)
+    return download_response(task)
+
+
+@telegram_router.post("/download-tasks/{task_id}/handoff")
+async def telegram_handoff(task_id: UUID, user_id: str = Depends(require_telegram_user)):
+    """Оставляет боту ссылку на готовый файл на том же диске до конца отправки."""
+    task = owned_task(task_id, user_id)
+    if task.status != "ready" or task.mode != "download" or task.delivery_mode != "file":
+        raise HTTPException(409, "Файл ещё не готов")
+    source = task.directory / task.result["filename"]
+    target = settings.telegram_data_dir / f"{task_id.hex}{source.suffix}"
+    try:
+        os.link(source, target)
+    except OSError:
+        raise HTTPException(503, "Не удалось передать файл боту")
+    task.status = task.stage = "completed"
+    cleanup_directory(task)
+    return {"filename": target.name}

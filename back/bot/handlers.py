@@ -1,0 +1,288 @@
+import asyncio
+import logging
+import time
+from contextlib import suppress
+from dataclasses import dataclass, field
+from html import escape
+from uuid import uuid4
+
+from aiogram import Bot, Dispatcher, F
+from aiogram.client.default import DefaultBotProperties
+from aiogram.client.session.aiohttp import AiohttpSession
+from aiogram.client.telegram import TelegramAPIServer
+from aiogram.exceptions import TelegramAPIError, TelegramBadRequest, TelegramRetryAfter
+from aiogram.types import BotCommand, CallbackQuery, FSInputFile, Message
+
+from . import ui
+from .media_client import MediaClient, MediaError
+from .storage import Storage
+
+
+logger = logging.getLogger(__name__)
+
+
+async def remove(message):
+    if message:
+        with suppress(TelegramAPIError):
+            await message.delete()
+
+
+@dataclass
+class Job:
+    message: Message
+    url: str
+    key: str = field(default_factory=lambda: uuid4().hex[:16])
+    task: asyncio.Task | None = None
+    info: dict = field(default_factory=dict)
+    items: list = field(default_factory=list)
+    selected: int | None = None
+    pending: Message | None = None
+    prompt: Message | None = None
+    status: Message | None = None
+    next_edit: float = 0
+    last_text: str = ""
+    sending: bool = False
+    touched: float = field(default_factory=time.monotonic)
+
+    @property
+    def busy(self):
+        return self.task and not self.task.done()
+
+    async def report(self, text):
+        now = time.monotonic()
+        if now < self.next_edit or self.last_text == text:
+            return
+        self.next_edit = now + 3
+        try:
+            await self.status.edit_text(f"⏳ {escape(text)}", reply_markup=ui.cancel(self.key))
+            self.last_text = text
+        except TelegramRetryAfter as error:
+            self.next_edit = now + error.retry_after
+        except TelegramAPIError:
+            logger.warning("Не удалось обновить прогресс")
+
+    async def clear_prompt(self):
+        prompt = self.prompt
+        self.prompt = self.pending = None
+        await remove(prompt)
+
+    async def stop(self):
+        if self.busy:
+            self.task.cancel()
+            await asyncio.gather(self.task, return_exceptions=True)
+        await self.clear_prompt()
+        await remove(self.status)
+
+    async def show_choices(self):
+        markup = ui.choices(self.items, self.key, self.selected)
+        caption = ui.card(self.info)
+        if self.info.get("thumbnail"):
+            try:
+                self.status = await self.message.answer_photo(
+                    self.info["thumbnail"], caption=caption, reply_markup=markup,
+                )
+                return
+            except TelegramBadRequest:
+                pass
+        self.status = await self.message.answer(caption, reply_markup=markup)
+
+    async def deliver(self, path, item, cloud):
+        self.sending = True
+        with suppress(TelegramAPIError):
+            await self.status.edit_text("📤 Отправляем в Telegram…")
+        # Локальный Bot API сам читает файл, ещё одна копия в памяти не нужна.
+        media = FSInputFile(path) if cloud else path.as_uri()
+        options = dict(caption=ui.CAPTION, request_timeout=1800)
+        if item["kind"] == "audio":
+            await self.message.answer_audio(media, title=self.info["title"][:128], **options)
+        elif path.suffix == ".mp4":
+            await self.message.answer_video(media, supports_streaming=True, **options)
+        else:
+            await self.message.answer_document(media, **options)
+
+    async def download(self, client, db, settings):
+        item = self.items[self.selected]
+        record = await db.begin(self.message.from_user.id, self.info["platform"], item)
+        result = "failed"
+        try:
+            await client.prepare(self.url, item, self.report)
+            path = settings.telegram_data_dir / f"{client.task_id}.mp4"
+            try:
+                if client.mode == "file":
+                    path = await client.handoff(settings.telegram_data_dir)
+                else:
+                    await client.save(path, self.report)
+                if client.size > client.limit:
+                    raise MediaError(ui.TOO_LARGE)
+                await self.deliver(path, item, settings.telegram_cloud_mode)
+                result = "sent"
+            finally:
+                path.unlink(missing_ok=True)
+        except asyncio.CancelledError:
+            result = "cancelled"
+            raise
+        finally:
+            await db.finish(record, result, client.task_id, client.mode, client.size)
+
+    async def execute(self, settings, db):
+        client = MediaClient(settings, self.message.from_user.id)
+        self.last_text = ""
+        self.next_edit = 0
+        try:
+            async with client.http:
+                try:
+                    if self.selected is None:
+                        self.info = await client.info(self.url)
+                        self.items = ui.formats(self.info, client.limit)
+                        if not self.items:
+                            raise MediaError(ui.TOO_LARGE if self.info.get("formats") else "Нет доступных форматов.")
+                        await remove(self.status)
+                        await self.show_choices()
+                    else:
+                        await self.download(client, db, settings)
+                        await remove(self.status)
+                        self.status = None
+                except (Exception, asyncio.CancelledError):
+                    await client.cancel()
+                    raise
+        except Exception as error:
+            if isinstance(error, MediaError):
+                reason = str(error)
+            else:
+                logger.warning("Ошибка обработки %s (%s)", client.task_id, type(error).__name__)
+                reason = "Не удалось завершить загрузку. Попробуй ещё раз."
+            await remove(self.status)
+            self.status = await self.message.answer(ui.error(reason), reply_markup=ui.retry(self.key))
+        finally:
+            self.touched = time.monotonic()
+            self.sending = False
+
+    async def start(self, settings, db):
+        await remove(self.status)
+        text = "🔎 Получаем информацию…" if self.selected is None else "⏳ Готовим файл…"
+        self.status = await self.message.answer(text, reply_markup=ui.cancel(self.key))
+        self.task = asyncio.create_task(self.execute(settings, db))
+        self.task.add_done_callback(self.on_done)
+
+    def on_done(self, task):
+        if not task.cancelled() and task.exception():
+            logger.warning("Не удалось ответить в Telegram (%s)", type(task.exception()).__name__)
+
+
+class Dialogs:
+    def __init__(self, settings, db):
+        self.settings = settings
+        self.db = db
+        self.jobs = {}
+
+    def expire(self):
+        for user_id, job in list(self.jobs.items()):
+            if not job.busy and time.monotonic() - job.touched > 3600:
+                self.jobs.pop(user_id)
+
+    async def search(self, message):
+        self.expire()
+        user_id = message.from_user.id
+        old = self.jobs.get(user_id)
+        if old:
+            await old.stop()
+        job = Job(message, message.text.strip())
+        self.jobs[user_id] = job
+        await job.start(self.settings, self.db)
+
+    async def message(self, message: Message):
+        user_id = message.from_user.id
+        await self.db.touch(message.from_user)
+        text = (message.text or "").strip()
+        command, _, argument = text.partition(" ")
+        command = command.split("@")[0]
+        if command in {"/start", "/help"}:
+            return await message.answer(ui.HELP if command == "/help" else ui.WELCOME, reply_markup=ui.menu())
+        if command == "/stats" and await self.db.is_admin(user_id):
+            return await message.answer(await self.db.stats())
+        if command == "/add_admin" and user_id == self.settings.telegram_owner_id:
+            argument = argument.strip()
+            if not argument.isdecimal() or len(argument) > 16:
+                return await message.answer("Укажи Telegram ID. Пример: <code>/add_admin 123456789</code>")
+            added = await self.db.add_admin(int(argument))
+            return await message.answer("✅ Права выданы." if added else "Пользователь уже админ или ещё не запускал бота.")
+        if not text.startswith(("https://", "http://")) or len(text) > 2048:
+            return await message.answer(ui.error("Пришли одну ссылку на видео."))
+
+        job = self.jobs.get(user_id)
+        if job and job.busy:
+            await job.clear_prompt()
+            job.pending = message
+            job.prompt = await message.answer("Сейчас идёт загрузка. Начать новую?", reply_markup=ui.replace(job.key))
+            return
+        await self.search(message)
+
+    async def callback(self, query: CallbackQuery):
+        await self.db.touch(query.from_user)
+        action, _, data = query.data.partition(":")
+        if action in {"home", "help"}:
+            await query.answer()
+            text = ui.HELP if action == "help" else ui.WELCOME
+            if query.message.html_text != text:
+                with suppress(TelegramBadRequest):
+                    await query.message.edit_text(text, reply_markup=ui.menu())
+            return
+
+        key, _, index = data.partition(":")
+        job = self.jobs.get(query.from_user.id)
+        prompt = action in {"replace", "keep"}
+        current = (job.prompt if prompt else job.status) if job else None
+        if not current or key != job.key or current.message_id != query.message.message_id:
+            return await query.answer("Эта кнопка уже устарела.")
+        job.touched = time.monotonic()
+        if job.sending and not prompt:
+            return await query.answer("Файл уже отправляется.")
+        await query.answer()
+        if prompt:
+            if action == "replace" and job.pending:
+                await self.search(job.pending)
+            else:
+                await job.clear_prompt()
+        elif action == "cancel":
+            await job.stop()
+            self.jobs.pop(query.from_user.id, None)
+        elif not job.busy:
+            if action == "pick" and index.isdecimal() and int(index) < len(job.items):
+                if job.selected != int(index):
+                    job.selected = int(index)
+                    await current.edit_reply_markup(reply_markup=ui.choices(job.items, key, job.selected))
+            elif action == "reset":
+                await remove(current)
+                if job.items:
+                    job.selected = None
+                    await job.show_choices()
+                else:
+                    self.jobs.pop(query.from_user.id, None)
+            elif action == "retry" or (action == "get" and job.selected is not None):
+                await job.start(self.settings, self.db)
+
+
+async def run(settings):
+    db = Storage(settings.telegram_data_dir / "bot.db", settings.telegram_owner_id)
+    session = None
+    if not settings.telegram_cloud_mode:
+        server = TelegramAPIServer.from_base("http://127.0.0.1:8081", is_local=True)
+        session = AiohttpSession(api=server)
+    bot = Bot(settings.telegram_bot_token, session=session,
+              default=DefaultBotProperties(parse_mode="HTML"))
+    dialogs = Dialogs(settings, db)
+    dp = Dispatcher()
+    dp.message.register(dialogs.message, F.chat.type == "private")
+    dp.callback_query.register(dialogs.callback, F.message.chat.type == "private", F.data)
+    async with bot:
+        try:
+            await db.open()
+            await bot.set_my_commands([
+                BotCommand(command="start", description="Главное меню"),
+                BotCommand(command="help", description="Как скачать видео"),
+            ])
+            await dp.start_polling(bot, handle_signals=False, close_bot_session=False, handle_as_tasks=False)
+        finally:
+            active = [job.stop() for job in dialogs.jobs.values() if job.busy]
+            await asyncio.gather(*active, return_exceptions=True)
+            await db.close()

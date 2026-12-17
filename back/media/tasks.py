@@ -75,6 +75,8 @@ class MediaTask:
     ip: str = "unknown"
     # Заголовок User-Agent клиента для статистики скачиваний.
     user_agent: str | None = None
+    # ID владельца задачи бота. Для обычных запросов поле пустое.
+    telegram_user_id: str | None = None
     # Worker запросил переход из быстрого режима к обычному скачиванию.
     fallback_requested: bool = False
     # Ключ исходящего IP в пуле: main или proxy_N; адрес и пароль хранятся отдельно.
@@ -129,7 +131,7 @@ def get_task(task_id: UUID, touch=True):
     return task
 
 
-def serialize_task(task):
+def serialize_task(task, route_prefix="/api/media"):
     """Подготовка состояния задачи для ответа API."""
     data = {"task_id": task.id.hex, "status": task.status, "stage": task.stage,
             "message": task.error or get_stage_message(task.stage), "progress": task.progress,
@@ -139,7 +141,7 @@ def serialize_task(task):
     if task.status == "queued":
         data["queue_position"] = queue_position(task)
     if task.status == "ready" and task.mode == "download":
-        data["download_url"] = f"/api/media/download-tasks/{task.id.hex}/download"
+        data["download_url"] = f"{route_prefix}/download-tasks/{task.id.hex}/download"
     if task.status == "ready" and task.mode == "info":
         data["result"] = task.result
     return data
@@ -183,7 +185,7 @@ def ensure_queues():
 
 
 def create_task(url, height="720", mode="download", task_id: UUID | None = None, *, requested_fast=False,
-                ip="unknown", user_agent=None, kind="video", include_video_only=False):
+                ip="unknown", user_agent=None, kind="video", include_video_only=False, telegram_user_id=None):
     """Создание задачи и добавление в очередь после проверки ссылки и лимитов."""
     ensure_queues()
     platform = detect_platform(url)
@@ -191,7 +193,7 @@ def create_task(url, height="720", mode="download", task_id: UUID | None = None,
     if task_id in TASKS:
         previous = TASKS[task_id]
         # DELETE может прийти раньше POST. Такая задача уже не должна стартовать.
-        if previous.cancel.is_set():
+        if previous.telegram_user_id == telegram_user_id and previous.cancel.is_set():
             return previous
         raise HTTPException(409, "Этот идентификатор задачи уже используется")
     active = sum(task.status not in TERMINAL for task in TASKS.values())
@@ -205,7 +207,7 @@ def create_task(url, height="720", mode="download", task_id: UUID | None = None,
     task = MediaTask(task_id, url=url, height=str(height), mode=mode,
                      delivery_mode="fast" if requested_fast else "file",
                      format_kind=kind, include_video_only=include_video_only, platform=platform["id"],
-                     ip=ip, user_agent=user_agent)
+                     ip=ip, user_agent=user_agent, telegram_user_id=telegram_user_id)
     TASKS[task.id] = task
     try:
         QUEUES[task.queue_name].put_nowait(task)
@@ -215,13 +217,13 @@ def create_task(url, height="720", mode="download", task_id: UUID | None = None,
     return task
 
 
-async def cancel_task(task_id: UUID):
+async def cancel_task(task_id: UUID, *, telegram_user_id=None):
     """Отмена задачи с ожиданием остановки выполнения и передачи файла."""
     task = TASKS.get(task_id)
     if task is None:
         if len(TASKS) >= settings.max_retained_media_tasks:
             raise HTTPException(503, "Сервис занят. Попробуйте через минуту")
-        task = MediaTask(task_id)
+        task = MediaTask(task_id, telegram_user_id=telegram_user_id)
         TASKS[task_id] = task
     if task.status == "completed":
         return task
@@ -388,6 +390,7 @@ async def run_task(task):
                    "mode": "fast" if task.delivery_mode == "fast" else task.mode,
                    "height": task.height, "kind": task.format_kind,
                    "include_video_only": task.include_video_only,
+                   "include_sizes": task.telegram_user_id is not None,
                    "directory": str(task.directory), "max_bytes": settings.media_max_bytes,
                    "proxy": get_proxy_url(task.proxy_key)}
         process.stdin.write((json.dumps(payload) + "\n").encode())
@@ -474,6 +477,8 @@ async def reap_tasks():
                 expired = now - task.touched > settings.media_client_timeout_sec
                 expired |= task.ready_at is not None and now - task.ready_at > settings.media_ready_timeout_sec
                 size = get_directory_size(task.directory)
+                if task.telegram_user_id and size:
+                    expired |= shutil.disk_usage(TASK_ROOT).free < 512 * 1024 * 1024
                 if expired or size > settings.media_max_bytes:
                     await cancel_task(task.id)
             except OSError:

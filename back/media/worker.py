@@ -281,7 +281,8 @@ def main():
     if not info or info.get("_type") in {"playlist", "multi_video"} or info.get("is_live"):
         raise ValueError("Нужна ссылка на отдельное опубликованное видео")
     if payload["mode"] == "info":
-        formats = build_format_list(info, include_video_only=payload.get("include_video_only", False))
+        formats = build_format_list(info, include_video_only=payload.get("include_video_only", False),
+                                    include_sizes=payload.get("include_sizes", False))
         if not formats:
             raise ValueError("Нет доступных форматов для скачивания")
         # Все загрузки проходят через управляемый worker, включая цельные MP4.

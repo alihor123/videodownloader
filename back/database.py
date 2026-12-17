@@ -34,7 +34,12 @@ async def lifespan(app: FastAPI):
 
     reaper = await start_tasks()
     try:
-        yield
+        if settings.telegram_enabled:
+            from bot.runtime import telegram_lifespan
+            async with telegram_lifespan(settings):
+                yield
+        else:
+            yield
     finally:
         await shutdown_tasks(reaper)
         await engine.dispose()

@@ -205,7 +205,7 @@ def get_download_format(height, kind="video"):
     )
 
 
-def build_format_list(info, extra_fast_heights=(), *, include_video_only=False):
+def build_format_list(info, extra_fast_heights=(), *, include_video_only=False, include_sizes=False):
     """Собирает варианты видео и аудио для клиента, объединяя одинаковое отображаемое качество."""
     video_by_quality = {}
     silent_by_quality = {}
@@ -246,16 +246,20 @@ def build_format_list(info, extra_fast_heights=(), *, include_video_only=False):
         has_audio = has_audio_stream(media_format)
         size = get_filesize(media_format) + (0 if has_audio else max_audio_size)
         formats.append({"height": selector_height, "kind": "video", "label": f"{display_height}p", "ext": "mp4",
-                        "size": format_filesize(size), "fast": selector_height in fast_by_height})
+                        "size": format_filesize(size), "size_bytes": int(size or 0), "fast": selector_height in fast_by_height})
 
     for quality, media_format in sorted(audio_by_quality.items(), key=lambda item: get_audio_bitrate(item[1])):
+        size = get_filesize(media_format)
         formats.append({"height": get_audio_bitrate(media_format), "kind": "audio", "label": quality, "ext": "mp3",
-                        "size": format_filesize(get_filesize(media_format)), "fast": False})
+                        "size": format_filesize(size), "size_bytes": int(size or 0), "fast": False})
 
     for display_height, item in sorted(silent_by_quality.items()):
         formats.append({"height": item["height"], "kind": "video_only", "label": f"{display_height}p",
                         "ext": item["ext"], "size": format_filesize(get_filesize(item)),
                         "fast": is_direct_stream(item)})
+    if not include_sizes:
+        for item in formats:
+            item.pop("size_bytes", None)
     return formats
 
 

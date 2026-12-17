@@ -3,7 +3,7 @@ import uvicorn
 from config import settings
 from database import lifespan
 from deployment.router import deployment_router
-from media.router import media_router
+from media.router import media_router, telegram_router
 
 app = FastAPI(
     lifespan=lifespan,
@@ -15,6 +15,7 @@ app = FastAPI(
 api_router = APIRouter(prefix="/api") #Главный роут
 
 api_router.include_router(media_router, prefix="/media", tags=["Media"])
+api_router.include_router(telegram_router, prefix="/telegram", tags=["Telegram"])
 api_router.include_router(deployment_router, prefix="/deploy", tags=["Deploy"])
 
 app.include_router(api_router) #Подключение к главному роуту

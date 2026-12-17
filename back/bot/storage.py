@@ -1,0 +1,224 @@
+from datetime import datetime, timedelta, timezone
+from html import escape
+from pathlib import Path
+
+from aiogram.types import User
+from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String, func, select, update
+from sqlalchemy.dialects.sqlite import insert
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+
+
+EKATERINBURG = timezone(timedelta(hours=5))
+
+
+class Base(DeclarativeBase):
+    pass
+
+
+class Role(Base):
+    __tablename__ = "roles"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    name: Mapped[str] = mapped_column(String(32), unique=True, nullable=False)
+
+
+class BotUser(Base):
+    __tablename__ = "users"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    role_id: Mapped[int] = mapped_column(ForeignKey("roles.id"), nullable=False, default=2)
+    username: Mapped[str | None] = mapped_column(String(255))
+    first_name: Mapped[str] = mapped_column(String(255), nullable=False)
+    last_name: Mapped[str | None] = mapped_column(String(255))
+    language_code: Mapped[str | None] = mapped_column(String(32))
+    is_bot: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    last_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class DownloadRequest(Base):
+    __tablename__ = "download_requests"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), nullable=False)
+    platform: Mapped[str] = mapped_column(String(64), nullable=False)
+    height: Mapped[int | None] = mapped_column(Integer)
+    kind: Mapped[str | None] = mapped_column(String(32))
+    label: Mapped[str | None] = mapped_column(String(255))
+    fast: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    status: Mapped[str] = mapped_column(String(32), nullable=False, default="started")
+    task_id: Mapped[str | None] = mapped_column(String(128))
+    mode: Mapped[str | None] = mapped_column(String(32))
+    size: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class Storage:
+    def __init__(self, path: Path, owner_id: int):
+        self.path = Path(path)
+        self.owner_id = owner_id
+        self._engine = None
+        self._sessions: async_sessionmaker[AsyncSession] | None = None
+
+    async def open(self) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self._engine = create_async_engine(f"sqlite+aiosqlite:///{self.path}")
+        self._sessions = async_sessionmaker(self._engine, expire_on_commit=False)
+
+        async with self._engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        async with self._sessions() as session:
+            for role_id, name in ((1, "admin"), (2, "user")):
+                role = await session.get(Role, role_id)
+                if role is None:
+                    session.add(Role(id=role_id, name=name))
+
+            owner = await session.get(BotUser, self.owner_id)
+            if owner is None:
+                now = datetime.now(timezone.utc)
+                session.add(BotUser(
+                    id=self.owner_id,
+                    role_id=1,
+                    first_name="Owner",
+                    is_bot=False,
+                    created_at=now,
+                    last_seen_at=None,
+                ))
+            else:
+                owner.role_id = 1
+            await session.commit()
+
+            # Незавершённые загрузки не переживают перезапуск бота.
+            await session.execute(
+                update(DownloadRequest)
+                .where(DownloadRequest.status == "started")
+                .values(status="cancelled", finished_at=datetime.now(timezone.utc))
+            )
+            await session.commit()
+
+    async def close(self) -> None:
+        if self._engine is not None:
+            await self._engine.dispose()
+            self._engine = None
+            self._sessions = None
+
+    def _session(self) -> AsyncSession:
+        if self._sessions is None:
+            raise RuntimeError("Storage is not open")
+        return self._sessions()
+
+    async def touch(self, user: User) -> None:
+        now = datetime.now(timezone.utc)
+        async with self._session() as session:
+            statement = insert(BotUser).values(
+                id=user.id,
+                role_id=1 if user.id == self.owner_id else 2,
+                username=user.username,
+                first_name=user.first_name,
+                last_name=user.last_name,
+                language_code=user.language_code,
+                is_bot=user.is_bot,
+                created_at=now,
+                last_seen_at=now,
+            )
+            await session.execute(statement.on_conflict_do_update(
+                index_elements=[BotUser.id],
+                set_={
+                    "username": statement.excluded.username,
+                    "first_name": statement.excluded.first_name,
+                    "last_name": statement.excluded.last_name,
+                    "language_code": statement.excluded.language_code,
+                    "is_bot": statement.excluded.is_bot,
+                    "last_seen_at": statement.excluded.last_seen_at,
+                },
+            ))
+            await session.commit()
+
+    async def is_admin(self, user_id: int) -> bool:
+        async with self._session() as session:
+            role_id = await session.scalar(
+                select(BotUser.role_id).where(BotUser.id == user_id)
+            )
+            return role_id == 1
+
+    async def add_admin(self, user_id: int) -> bool:
+        async with self._session() as session:
+            user = await session.get(BotUser, user_id)
+            if user is None or user.role_id == 1:
+                return False
+            user.role_id = 1
+            await session.commit()
+            return True
+
+    async def begin(self, user_id: int, platform: str, item: dict) -> int:
+        now = datetime.now(timezone.utc)
+        async with self._session() as session:
+            request = DownloadRequest(
+                user_id=user_id,
+                platform=platform,
+                height=item.get("height"),
+                kind=item.get("kind"),
+                label=item.get("label"),
+                fast=bool(item.get("fast", False)),
+                created_at=now,
+            )
+            session.add(request)
+            await session.commit()
+            return request.id
+
+    async def finish(
+        self,
+        request_id: int,
+        status: str,
+        task_id: str | None,
+        mode: str | None,
+        size: int,
+    ) -> None:
+        if status not in {"sent", "failed", "cancelled"}:
+            raise ValueError("status must be sent, failed, or cancelled")
+
+        async with self._session() as session:
+            request = await session.get(DownloadRequest, request_id)
+            if request is None:
+                raise ValueError(f"Download request {request_id} does not exist")
+            request.status = status
+            request.task_id = task_id
+            request.mode = mode
+            request.size = size
+            request.finished_at = datetime.now(timezone.utc)
+            await session.commit()
+
+    async def stats(self) -> str:
+        now = datetime.now(timezone.utc)
+        local_now = now.astimezone(EKATERINBURG)
+        today_start = local_now.replace(hour=0, minute=0, second=0, microsecond=0)
+        today_start_utc = today_start.astimezone(timezone.utc)
+        week_start_utc = (local_now - timedelta(days=7)).astimezone(timezone.utc)
+
+        async with self._session() as session:
+            total_users = await session.scalar(select(func.count()).select_from(BotUser)) or 0
+            today_users = await session.scalar(
+                select(func.count()).select_from(BotUser).where(BotUser.last_seen_at >= today_start_utc)
+            ) or 0
+            week_users = await session.scalar(
+                select(func.count()).select_from(BotUser).where(BotUser.last_seen_at >= week_start_utc)
+            ) or 0
+            sent = await session.scalar(
+                select(func.count()).select_from(DownloadRequest).where(DownloadRequest.status == "sent")
+            ) or 0
+            failed = await session.scalar(
+                select(func.count()).select_from(DownloadRequest).where(DownloadRequest.status == "failed")
+            ) or 0
+
+        return (
+            "<b>Статистика бота</b>\n"
+            f"Пользователи: <b>{total_users}</b>\n"
+            f"Активные сегодня: <b>{today_users}</b>\n"
+            f"Активные за 7 дней: <b>{week_users}</b>\n"
+            f"Скачивания: <b>{sent}</b>\n"
+            f"Ошибки: <b>{failed}</b>\n"
+            f"<i>Время: {escape(local_now.strftime('%d.%m.%Y %H:%M'))}, Екатеринбург</i>"
+        )

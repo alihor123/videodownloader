@@ -1,0 +1,88 @@
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
+from uuid import uuid4
+
+import httpx
+
+from app import app
+from bot import ui
+from bot.handlers import Job
+from bot.media_client import MediaClient, MediaError
+from config import settings
+from media import tasks
+
+
+class TelegramTests(unittest.IsolatedAsyncioTestCase):
+    async def test_private_task_access_and_cancel(self):
+        headers = {"Authorization": "Bearer test", "X-Telegram-User-Id": "123"}
+        task_id = uuid4()
+        endpoint = f"/api/telegram/download-tasks/{task_id}"
+        with patch.object(settings, "telegram_api_secret", "test"), patch.object(tasks, "TASKS", {}), patch.object(tasks, "QUEUES", {}):
+            with patch("media.router.TASKS", tasks.TASKS):
+                async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as api:
+                    self.assertEqual((await api.get(endpoint)).status_code, 401)
+                    silent = await api.post("/api/telegram/download-tasks", headers=headers, json={
+                        "url": "https://youtu.be/uMDILUrRK-k", "format": {"height": 720, "kind": "video_only"},
+                    })
+                    self.assertEqual(silent.status_code, 400)
+                    response = await api.post("/api/telegram/download-tasks", headers=headers, json={
+                        "url": "https://youtu.be/uMDILUrRK-k", "task_id": task_id.hex,
+                        "format": {"height": 720, "kind": "video"},
+                    })
+                    self.assertEqual(response.status_code, 200)
+                    for suffix in ("", "/download"):
+                        other = dict(headers, **{"X-Telegram-User-Id": "456"})
+                        self.assertEqual((await api.get(endpoint + suffix, headers=other)).status_code, 404)
+                        public = endpoint.replace("telegram", "media")
+                        self.assertEqual((await api.get(public + suffix)).status_code, 404)
+                    self.assertEqual((await api.delete(public)).status_code, 404)
+                    self.assertEqual((await api.delete(endpoint, headers=other)).status_code, 404)
+                    self.assertEqual((await api.delete(endpoint, headers=headers)).json()["status"], "cancelled")
+
+    async def test_downloads_send_caption_and_clean_temp_file(self):
+        for kind, mode in (("video", "fast"), ("video", "file"), ("audio", "file")):
+            with self.subTest(kind=kind, mode=mode), tempfile.TemporaryDirectory() as folder:
+                config = SimpleNamespace(telegram_data_dir=Path(folder), telegram_cloud_mode=False)
+                message = AsyncMock()
+                message.from_user.id = 42
+                item = {"kind": kind, "ext": "mp3" if kind == "audio" else "mp4", "height": 128, "fast": mode == "fast"}
+                job = Job(message, "https://youtu.be/uMDILUrRK-k", selected=0, items=[item])
+                job.status = AsyncMock()
+                job.info = {"platform": "youtube", "title": "Проверка"}
+                db = AsyncMock()
+                db.begin.return_value = 1
+
+                def respond(request):
+                    if request.url.path.endswith("/handoff"):
+                        path = Path(folder) / ("result." + item["ext"])
+                        path.write_bytes(b"video")
+                        return httpx.Response(200, json={"filename": path.name})
+                    if request.method == "POST":
+                        return httpx.Response(200, json={"status": "ready", "delivery_mode": mode})
+                    return httpx.Response(200, content=b"video")
+
+                with patch("bot.media_client.httpx.AsyncClient", return_value=httpx.AsyncClient(
+                    transport=httpx.MockTransport(respond), base_url="http://test/api/telegram"
+                )):
+                    client = MediaClient(settings, 42)
+                    async with client.http:
+                        await job.download(client, db, config)
+                send = message.answer_audio if kind == "audio" else message.answer_video
+                self.assertEqual(send.await_args.kwargs["caption"], "Скачано с помощью @trueloaderbot")
+                db.finish.assert_awaited_once_with(1, "sent", client.task_id, mode, 5)
+                self.assertEqual(list(Path(folder).iterdir()), [])
+
+    async def test_oversize_stream(self):
+        def respond(request):
+            return httpx.Response(200, headers={"Content-Length": str(ui.LIMIT + 1)})
+
+        with patch("bot.media_client.httpx.AsyncClient", return_value=httpx.AsyncClient(
+            transport=httpx.MockTransport(respond), base_url="http://test/api/telegram"
+        )):
+            client = MediaClient(settings, 42)
+            async with client.http:
+                with self.assertRaises(MediaError):
+                    await client.save(Path("unused"), AsyncMock())

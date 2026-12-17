@@ -32,6 +32,11 @@ class RateLimiter:
     def __call__(self, request: Request):
         """Проверяет лимит, учитывает текущий запрос и возвращает IP клиента."""
         user_id = get_client_ip(request)
+        self.check(user_id)
+        return user_id
+
+    def check(self, user_id):
+        """Проверяет лимит для переданного идентификатора клиента."""
         now = time()
         timestamps = self.history.get(user_id)
         if timestamps is None:
@@ -46,4 +51,3 @@ class RateLimiter:
         if len(timestamps) >= self.max_requests:
             raise HTTPException(429, "Слишком много запросов, попробуйте позже")
         timestamps.append(now)
-        return user_id

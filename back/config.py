@@ -1,7 +1,7 @@
 from pathlib import Path
 import sys
 
-from pydantic import SecretStr, model_validator
+from pydantic import Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings
 
 
@@ -82,6 +82,18 @@ class Settings(BaseSettings):
     # Максимум сохранённых записей задач.
     max_retained_media_tasks: int = 1000
 
+    # Telegram запускается вместе с одним процессом Uvicorn.
+    telegram_enabled: bool = False
+    telegram_cloud_mode: bool = False
+    telegram_binary: str = "telegram-bot-api"
+    telegram_data_dir: Path = BASE_DIR.parent / ".telegram"
+    telegram_bot_token: str = Field("", repr=False)
+    telegram_api_id: int = 0
+    telegram_api_hash: str = Field("", repr=False)
+    telegram_owner_id: int = 0
+    telegram_api_secret: str = Field("", repr=False)
+    telegram_backend_url: str = "http://127.0.0.1:8000/api/telegram"
+
     # Автодеплой выключен, пока на сервере не задан секрет webhook.
     deploy_enabled: bool = False
     # Секрет для проверки подписи GitHub в заголовке X-Hub-Signature-256.
@@ -115,6 +127,7 @@ class Settings(BaseSettings):
         self.twitter_cookies_file = resolve_optional_path(self.twitter_cookies_file)
         self.tiktok_cookies_file = resolve_optional_path(self.tiktok_cookies_file)
         self.instagram_cookies_file = resolve_optional_path(self.instagram_cookies_file)
+        self.telegram_data_dir = resolve_optional_path(self.telegram_data_dir)
         self.deploy_repository_dir = resolve_optional_path(self.deploy_repository_dir)
         self.deploy_work_dir = resolve_optional_path(self.deploy_work_dir)
         self.deploy_release_dir = resolve_optional_path(self.deploy_release_dir)

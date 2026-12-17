@@ -1,0 +1,73 @@
+import asyncio
+import tempfile
+import unittest
+from pathlib import Path
+
+from aiogram.types import User
+from sqlalchemy import select
+
+from bot.storage import BotUser, DownloadRequest, Storage
+
+
+class StorageTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.storage = Storage(Path(self.temp_dir.name) / "bot.sqlite3", owner_id=100)
+        await self.storage.open()
+
+    async def asyncTearDown(self):
+        await self.storage.close()
+        self.temp_dir.cleanup()
+
+    def make_user(self, user_id: int, first_name: str = "Test") -> User:
+        return User(id=user_id, is_bot=False, first_name=first_name)
+
+    async def test_roles_and_admin_promotion(self):
+        self.assertTrue(await self.storage.is_admin(100))
+        self.assertFalse(await self.storage.add_admin(200))
+
+        await self.storage.touch(self.make_user(200))
+        self.assertFalse(await self.storage.is_admin(200))
+        self.assertTrue(await self.storage.add_admin(200))
+        self.assertTrue(await self.storage.is_admin(200))
+        self.assertFalse(await self.storage.add_admin(200))
+
+    async def test_stats_count_users_and_requests(self):
+        await self.storage.touch(self.make_user(200, "Пользователь"))
+        request_id = await self.storage.begin(200, "youtube", {"height": 720, "kind": "video"})
+        await self.storage.finish(request_id, "sent", "task-1", "file", 1024)
+        request_id = await self.storage.begin(200, "youtube", {})
+        await self.storage.finish(request_id, "failed", None, None, 0)
+
+        stats = await self.storage.stats()
+        self.assertIn("Пользователи: <b>2</b>", stats)
+        self.assertIn("Активные сегодня: <b>1</b>", stats)
+        self.assertIn("Активные за 7 дней: <b>1</b>", stats)
+        self.assertIn("Скачивания: <b>1</b>", stats)
+        self.assertIn("Ошибки: <b>1</b>", stats)
+
+    async def test_concurrent_touches_preserve_admin_role(self):
+        await self.storage.touch(self.make_user(200))
+        await self.storage.add_admin(200)
+        await asyncio.gather(*(
+            self.storage.touch(self.make_user(200, f"Обновление {index}"))
+            for index in range(20)
+        ))
+        self.assertTrue(await self.storage.is_admin(200))
+
+    async def test_open_cancels_requests_left_started(self):
+        await self.storage.touch(self.make_user(200))
+        request_id = await self.storage.begin(200, "youtube", {})
+        await self.storage.close()
+        await self.storage.open()
+
+        async with self.storage._session() as session:
+            request = await session.get(DownloadRequest, request_id)
+            owner = await session.get(BotUser, 100)
+        self.assertEqual(request.status, "cancelled")
+        self.assertIsNotNone(request.finished_at)
+        self.assertIsNone(owner.last_seen_at)
+
+
+if __name__ == "__main__":
+    unittest.main()
