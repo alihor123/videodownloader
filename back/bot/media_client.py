@@ -72,7 +72,7 @@ class MediaClient:
             elif task.get("progress"):
                 text += f" · {task['progress']}%"
             await report(text)
-            await asyncio.sleep(1)
+            await asyncio.sleep(2)
             response = await self.http.get(self.endpoint)
 
     async def handoff(self, directory):

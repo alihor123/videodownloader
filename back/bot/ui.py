@@ -8,12 +8,11 @@ from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 HELP = (
     "ℹ️ <b>Как скачать видео</b>\n\n"
     "1. Пришли ссылку на опубликованное видео.\n"
-    "2. Выбери качество или аудио.\n"
-    "3. Нажми «Скачать».\n\n"
+    "2. Нажми на нужное качество или MP3. Загрузка начнётся сразу.\n\n"
     "Поддерживаются YouTube, Rutube, VK Видео, X / Twitter, TikTok и Instagram.\n"
     "Доступные варианты зависят от источника."
 )
-WELCOME = "👋 <b>Привет! Это a4loader</b>\n\n" + HELP
+WELCOME = "👋 <b>Привет! Это videoloader</b>\n\n" + HELP
 TOO_LARGE = "Блин, извини! Видео слишком большое. Telegram не позволяет отправить его целиком."
 CAPTION = "Скачано с помощью @trueloaderbot"
 LIMIT = 2000 * 1024 * 1024
@@ -57,8 +56,8 @@ def card(info: dict) -> str:
     return "\n".join(details)
 
 
-def choices(items: list[dict], key: str, selected: int | None = None) -> InlineKeyboardMarkup:
-    """Строит клавиатуру выбора качества и действий."""
+def choices(items: list[dict], key: str) -> InlineKeyboardMarkup:
+    """Каждая кнопка запускает скачивание указанного формата."""
     rows = []
     for index, item in enumerate(items):
         label = str(item.get("label") or "Качество")
@@ -73,13 +72,7 @@ def choices(items: list[dict], key: str, selected: int | None = None) -> InlineK
             label = f"{label} │ Fast"
         rows.append([InlineKeyboardButton(
             text=label, callback_data=f"pick:{key}:{index}",
-            style="primary" if selected == index else None,
         )])
-    if selected is not None:
-        rows.append([
-            InlineKeyboardButton(text="⬇️ Скачать", callback_data=f"get:{key}", style="success"),
-            InlineKeyboardButton(text="↩️ Сбросить", callback_data=f"reset:{key}"),
-        ])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
@@ -96,8 +89,8 @@ def replace(key: str) -> InlineKeyboardMarkup:
     ])
 
 
-def retry(key: str) -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup(inline_keyboard=[[
-        InlineKeyboardButton(text="🔁 Повторить", callback_data=f"retry:{key}"),
-        InlineKeyboardButton(text="↩️ Сбросить", callback_data=f"reset:{key}"),
-    ]])
+def retry(key: str, has_formats: bool) -> InlineKeyboardMarkup:
+    buttons = [InlineKeyboardButton(text="🔁 Повторить", callback_data=f"retry:{key}")]
+    if has_formats:
+        buttons.append(InlineKeyboardButton(text="Выбрать качество", callback_data=f"reset:{key}"))
+    return InlineKeyboardMarkup(inline_keyboard=[buttons])

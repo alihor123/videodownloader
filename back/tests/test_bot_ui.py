@@ -31,21 +31,18 @@ class BotUiTests(unittest.TestCase):
     def test_error_escapes_html_in_quote(self):
         self.assertEqual(ui.error("<ошибка>"), "❌ <blockquote>&lt;ошибка&gt;</blockquote>")
 
-    def test_choices_show_size_fast_and_selected_styles(self):
+    def test_choices_show_only_formats_with_size_and_fast(self):
         keyboard = ui.choices([
             {"kind": "video", "label": "360p", "size": "~22 MB", "fast": True},
             {"kind": "audio", "label": "Audio High"},
-        ], "abc", selected=0)
+        ], "abc")
         first = keyboard.inline_keyboard[0][0]
         second = keyboard.inline_keyboard[1][0]
-        download = keyboard.inline_keyboard[2][0]
+        self.assertEqual(len(keyboard.inline_keyboard), 2)
 
         self.assertEqual(first.text, "360p (~22 МБ) │ Fast")
         self.assertEqual(first.callback_data, "pick:abc:0")
-        self.assertEqual(first.style, "primary")
         self.assertEqual("MP3 High", second.text)
-        self.assertEqual(download.callback_data, "get:abc")
-        self.assertEqual(download.style, "success")
 
     def test_cancel_replace_and_retry_callbacks(self):
         self.assertEqual(ui.cancel("abc").inline_keyboard[0][0].style, "danger")
@@ -53,7 +50,7 @@ class BotUiTests(unittest.TestCase):
         self.assertEqual(len(replace_keyboard), 2)
         self.assertEqual(replace_keyboard[0][0].callback_data, "replace:abc")
         self.assertEqual(replace_keyboard[1][0].callback_data, "keep:abc")
-        self.assertEqual(ui.retry("abc").inline_keyboard[0][0].callback_data, "retry:abc")
+        self.assertEqual(ui.retry("abc", True).inline_keyboard[0][0].callback_data, "retry:abc")
 
 
 if __name__ == "__main__":

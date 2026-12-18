@@ -11,7 +11,10 @@ from aiogram.client.default import DefaultBotProperties
 from aiogram.client.session.aiohttp import AiohttpSession
 from aiogram.client.telegram import TelegramAPIServer
 from aiogram.exceptions import TelegramAPIError, TelegramBadRequest, TelegramRetryAfter
-from aiogram.types import BotCommand, CallbackQuery, FSInputFile, Message
+from aiogram.types import (
+    BotCommand, CallbackQuery, FSInputFile, InputMediaAudio, InputMediaDocument,
+    InputMediaPhoto, InputMediaVideo, Message,
+)
 
 from . import ui
 from .media_client import MediaClient, MediaError
@@ -48,13 +51,21 @@ class Job:
     def busy(self):
         return self.task and not self.task.done()
 
+    async def edit_status(self, text, markup=None):
+        if self.status is None:
+            self.status = await self.message.answer(text, reply_markup=markup)
+        elif self.status.photo:
+            await self.status.edit_caption(caption=text, reply_markup=markup)
+        else:
+            await self.status.edit_text(text, reply_markup=markup)
+
     async def report(self, text):
         now = time.monotonic()
         if now < self.next_edit or self.last_text == text:
             return
         self.next_edit = now + 3
         try:
-            await self.status.edit_text(f"⏳ {escape(text)}", reply_markup=ui.cancel(self.key))
+            await self.edit_status(f"⏳ {escape(text)}", ui.cancel(self.key))
             self.last_text = text
         except TelegramRetryAfter as error:
             self.next_edit = now + error.retry_after
@@ -71,34 +82,35 @@ class Job:
             self.task.cancel()
             await asyncio.gather(self.task, return_exceptions=True)
         await self.clear_prompt()
-        await remove(self.status)
 
     async def show_choices(self):
-        markup = ui.choices(self.items, self.key, self.selected)
+        markup = ui.choices(self.items, self.key)
         caption = ui.card(self.info)
         if self.info.get("thumbnail"):
             try:
-                self.status = await self.message.answer_photo(
-                    self.info["thumbnail"], caption=caption, reply_markup=markup,
+                self.status = await self.status.edit_media(
+                    media=InputMediaPhoto(media=self.info["thumbnail"], caption=caption),
+                    reply_markup=markup,
                 )
                 return
             except TelegramBadRequest:
                 pass
-        self.status = await self.message.answer(caption, reply_markup=markup)
+        await self.edit_status(caption, markup)
 
     async def deliver(self, path, item, cloud):
         self.sending = True
         with suppress(TelegramAPIError):
-            await self.status.edit_text("📤 Отправляем в Telegram…")
-        # Локальный Bot API сам читает файл, ещё одна копия в памяти не нужна.
+            await self.edit_status("📤 Отправляем в Telegram…")
+        # Локальный Bot API сам читает файл по пути.
         media = FSInputFile(path) if cloud else path.as_uri()
-        options = dict(caption=ui.CAPTION, request_timeout=1800)
+        options = dict(media=media, caption=ui.CAPTION)
         if item["kind"] == "audio":
-            await self.message.answer_audio(media, title=self.info["title"][:128], **options)
+            result = InputMediaAudio(title=self.info["title"][:128], **options)
         elif path.suffix == ".mp4":
-            await self.message.answer_video(media, supports_streaming=True, **options)
+            result = InputMediaVideo(supports_streaming=True, **options)
         else:
-            await self.message.answer_document(media, **options)
+            result = InputMediaDocument(**options)
+        await self.status.edit_media(media=result, request_timeout=1800)
 
     async def download(self, client, db, settings):
         item = self.items[self.selected]
@@ -136,11 +148,9 @@ class Job:
                         self.items = ui.formats(self.info, client.limit)
                         if not self.items:
                             raise MediaError(ui.TOO_LARGE if self.info.get("formats") else "Нет доступных форматов.")
-                        await remove(self.status)
                         await self.show_choices()
                     else:
                         await self.download(client, db, settings)
-                        await remove(self.status)
                         self.status = None
                 except (Exception, asyncio.CancelledError):
                     await client.cancel()
@@ -151,16 +161,14 @@ class Job:
             else:
                 logger.warning("Ошибка обработки %s (%s)", client.task_id, type(error).__name__)
                 reason = "Не удалось завершить загрузку. Попробуй ещё раз."
-            await remove(self.status)
-            self.status = await self.message.answer(ui.error(reason), reply_markup=ui.retry(self.key))
+            await self.edit_status(ui.error(reason), ui.retry(self.key, bool(self.items)))
         finally:
             self.touched = time.monotonic()
             self.sending = False
 
     async def start(self, settings, db):
-        await remove(self.status)
         text = "🔎 Получаем информацию…" if self.selected is None else "⏳ Готовим файл…"
-        self.status = await self.message.answer(text, reply_markup=ui.cancel(self.key))
+        await self.edit_status(text, ui.cancel(self.key))
         self.task = asyncio.create_task(self.execute(settings, db))
         self.task.add_done_callback(self.on_done)
 
@@ -186,6 +194,9 @@ class Dialogs:
         old = self.jobs.get(user_id)
         if old:
             await old.stop()
+            if old.status:
+                with suppress(TelegramAPIError):
+                    await old.edit_status("Открыта новая ссылка.")
         job = Job(message, message.text.strip())
         self.jobs[user_id] = job
         await job.start(self.settings, self.db)
@@ -245,20 +256,16 @@ class Dialogs:
                 await job.clear_prompt()
         elif action == "cancel":
             await job.stop()
+            await job.edit_status("Загрузка отменена.")
             self.jobs.pop(query.from_user.id, None)
         elif not job.busy:
             if action == "pick" and index.isdecimal() and int(index) < len(job.items):
-                if job.selected != int(index):
-                    job.selected = int(index)
-                    await current.edit_reply_markup(reply_markup=ui.choices(job.items, key, job.selected))
-            elif action == "reset":
-                await remove(current)
-                if job.items:
-                    job.selected = None
-                    await job.show_choices()
-                else:
-                    self.jobs.pop(query.from_user.id, None)
-            elif action == "retry" or (action == "get" and job.selected is not None):
+                job.selected = int(index)
+                await job.start(self.settings, self.db)
+            elif action == "reset" and job.items:
+                job.selected = None
+                await job.show_choices()
+            elif action == "retry":
                 await job.start(self.settings, self.db)
 
 

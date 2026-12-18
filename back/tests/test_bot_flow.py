@@ -9,7 +9,7 @@ import httpx
 
 from app import app
 from bot import ui
-from bot.handlers import Job
+from bot.handlers import Dialogs, Job
 from bot.media_client import MediaClient, MediaError
 from config import settings
 from media import tasks
@@ -70,10 +70,36 @@ class TelegramTests(unittest.IsolatedAsyncioTestCase):
                     client = MediaClient(settings, 42)
                     async with client.http:
                         await job.download(client, db, config)
-                send = message.answer_audio if kind == "audio" else message.answer_video
-                self.assertEqual(send.await_args.kwargs["caption"], "Скачано с помощью @trueloaderbot")
+                media = job.status.edit_media.await_args.kwargs["media"]
+                self.assertEqual(media.type, kind)
+                self.assertEqual(media.caption, "Скачано с помощью @trueloaderbot")
+                message.answer_video.assert_not_awaited()
+                message.answer_audio.assert_not_awaited()
                 db.finish.assert_awaited_once_with(1, "sent", client.task_id, mode, 5)
                 self.assertEqual(list(Path(folder).iterdir()), [])
+
+    async def test_quality_button_starts_download_and_edits_photo_caption(self):
+        message = AsyncMock()
+        status = AsyncMock()
+        status.photo = [object()]
+        status.message_id = 42
+        job = Job(message, "https://youtu.be/uMDILUrRK-k", status=status, items=[{"kind": "video"}])
+        dialogs = Dialogs(settings, AsyncMock())
+        dialogs.jobs[100] = job
+        query = AsyncMock()
+        query.from_user.id = 100
+        query.data = f"pick:{job.key}:0"
+        query.message = status
+
+        with patch.object(job, "execute", new_callable=AsyncMock) as execute:
+            await dialogs.callback(query)
+            await job.task
+            execute.assert_awaited_once()
+
+        self.assertEqual(job.selected, 0)
+        status.edit_caption.assert_awaited_once()
+        status.delete.assert_not_awaited()
+        message.answer.assert_not_awaited()
 
     async def test_oversize_stream(self):
         def respond(request):
