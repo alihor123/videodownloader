@@ -5,10 +5,6 @@ from html import escape
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 
-WELCOME = (
-    "👋 <b>Привет! Это a4loader</b>\n\n"
-    "Пришли ссылку на видео, и я покажу доступные варианты скачивания."
-)
 HELP = (
     "ℹ️ <b>Как скачать видео</b>\n\n"
     "1. Пришли ссылку на опубликованное видео.\n"
@@ -17,18 +13,11 @@ HELP = (
     "Поддерживаются YouTube, Rutube, VK Видео, X / Twitter, TikTok и Instagram.\n"
     "Доступные варианты зависят от источника."
 )
+WELCOME = "👋 <b>Привет! Это a4loader</b>\n\n" + HELP
 TOO_LARGE = "Блин, извини! Видео слишком большое. Telegram не позволяет отправить его целиком."
 CAPTION = "Скачано с помощью @trueloaderbot"
 LIMIT = 2000 * 1024 * 1024
 CLOUD_LIMIT = 50 * 1024 * 1024
-
-
-def menu() -> InlineKeyboardMarkup:
-    """Клавиатура приветствия и справки."""
-    return InlineKeyboardMarkup(inline_keyboard=[[
-        InlineKeyboardButton(text="ℹ️ Помощь", callback_data="help"),
-        InlineKeyboardButton(text="🏠 На главную", callback_data="home"),
-    ]])
 
 
 def error(text: str) -> str:
@@ -96,7 +85,7 @@ def choices(items: list[dict], key: str, selected: int | None = None) -> InlineK
 
 def cancel(key: str) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[[
-        InlineKeyboardButton(text="✖️ Отмена", callback_data=f"cancel:{key}", style="danger"),
+        InlineKeyboardButton(text="Отмена", callback_data=f"cancel:{key}", style="danger"),
     ]])
 
 

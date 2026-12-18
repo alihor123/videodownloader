@@ -345,7 +345,7 @@ async def handle_task_error(task, error):
         task.error = None
         rescheduled = True
     elif (
-        task.fallback_requested
+        (task.fallback_requested or (task.telegram_user_id and task.proxy_error_kind == "bot_check"))
         and task.delivery_mode == "fast"
         and not task.cancel.is_set()
     ):

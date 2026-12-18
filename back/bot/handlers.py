@@ -197,7 +197,7 @@ class Dialogs:
         command, _, argument = text.partition(" ")
         command = command.split("@")[0]
         if command in {"/start", "/help"}:
-            return await message.answer(ui.HELP if command == "/help" else ui.WELCOME, reply_markup=ui.menu())
+            return await message.answer(ui.HELP if command == "/help" else ui.WELCOME)
         if command == "/stats" and await self.db.is_admin(user_id):
             return await message.answer(await self.db.stats())
         if command == "/add_admin" and user_id == self.settings.telegram_owner_id:
@@ -223,9 +223,9 @@ class Dialogs:
         if action in {"home", "help"}:
             await query.answer()
             text = ui.HELP if action == "help" else ui.WELCOME
-            if query.message.html_text != text:
+            if query.message.html_text != text or query.message.reply_markup:
                 with suppress(TelegramBadRequest):
-                    await query.message.edit_text(text, reply_markup=ui.menu())
+                    await query.message.edit_text(text)
             return
 
         key, _, index = data.partition(":")
