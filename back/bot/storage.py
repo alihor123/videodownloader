@@ -12,6 +12,12 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 EKATERINBURG = timezone(timedelta(hours=5))
 
 
+def activity_windows() -> tuple[datetime, datetime]:
+    local_now = datetime.now(EKATERINBURG)
+    today = local_now.replace(hour=0, minute=0, second=0, microsecond=0)
+    return today.astimezone(timezone.utc), (local_now - timedelta(days=7)).astimezone(timezone.utc)
+
+
 class Base(DeclarativeBase):
     pass
 
@@ -191,34 +197,46 @@ class Storage:
             request.finished_at = datetime.now(timezone.utc)
             await session.commit()
 
-    async def stats(self) -> str:
-        now = datetime.now(timezone.utc)
-        local_now = now.astimezone(EKATERINBURG)
-        today_start = local_now.replace(hour=0, minute=0, second=0, microsecond=0)
-        today_start_utc = today_start.astimezone(timezone.utc)
-        week_start_utc = (local_now - timedelta(days=7)).astimezone(timezone.utc)
+    async def _user_counts(self, session: AsyncSession, today_start: datetime, week_start: datetime) -> str:
+        total = await session.scalar(select(func.count()).select_from(BotUser))
+        today = await session.scalar(select(func.count()).select_from(BotUser).where(BotUser.last_seen_at >= today_start))
+        week = await session.scalar(select(func.count()).select_from(BotUser).where(BotUser.last_seen_at >= week_start))
+        return f"Пользователи: <b>{total}</b>\nАктивные сегодня: <b>{today}</b>\nАктивные за 7 дней: <b>{week}</b>"
 
+    async def users(self) -> str:
+        today_start, week_start = activity_windows()
         async with self._session() as session:
-            total_users = await session.scalar(select(func.count()).select_from(BotUser)) or 0
-            today_users = await session.scalar(
-                select(func.count()).select_from(BotUser).where(BotUser.last_seen_at >= today_start_utc)
-            ) or 0
-            week_users = await session.scalar(
-                select(func.count()).select_from(BotUser).where(BotUser.last_seen_at >= week_start_utc)
-            ) or 0
-            sent = await session.scalar(
-                select(func.count()).select_from(DownloadRequest).where(DownloadRequest.status == "sent")
-            ) or 0
-            failed = await session.scalar(
-                select(func.count()).select_from(DownloadRequest).where(DownloadRequest.status == "failed")
-            ) or 0
+            summary = await self._user_counts(session, today_start, week_start)
+            recent = (await session.scalars(
+                select(BotUser).where(BotUser.last_seen_at.is_not(None))
+                .order_by(BotUser.last_seen_at.desc(), BotUser.id).limit(10)
+            )).all()
+            counts = dict((await session.execute(
+                select(DownloadRequest.user_id, func.count()).where(
+                    DownloadRequest.user_id.in_([user.id for user in recent]),
+                    DownloadRequest.status == "sent",
+                ).group_by(DownloadRequest.user_id)
+            )).all())
+
+        lines = [f"<b>Активность пользователей</b>\n{summary}", "", "<b>Последние активные</b>"]
+        if not recent:
+            lines.append("Пока здесь никого нет.")
+        for user in recent:
+            name = escape(" ".join(filter(None, (user.first_name, user.last_name)))[:60])
+            tag = f" (@{escape(user.username[:32])})" if user.username else ""
+            lines.append(f"{name}{tag} · <code>{user.id}</code> · скачиваний {counts.get(user.id, 0)}")
+        return "\n".join(lines)
+
+    async def stats(self) -> str:
+        today_start, week_start = activity_windows()
+        async with self._session() as session:
+            summary = await self._user_counts(session, today_start, week_start)
+            sent = await session.scalar(select(func.count()).select_from(DownloadRequest).where(DownloadRequest.status == "sent")) or 0
+            failed = await session.scalar(select(func.count()).select_from(DownloadRequest).where(DownloadRequest.status == "failed")) or 0
 
         return (
-            "<b>Статистика бота</b>\n"
-            f"Пользователи: <b>{total_users}</b>\n"
-            f"Активные сегодня: <b>{today_users}</b>\n"
-            f"Активные за 7 дней: <b>{week_users}</b>\n"
+            f"<b>Статистика бота</b>\n{summary}\n"
             f"Скачивания: <b>{sent}</b>\n"
             f"Ошибки: <b>{failed}</b>\n"
-            f"<i>Время: {escape(local_now.strftime('%d.%m.%Y %H:%M'))}, Екатеринбург</i>"
+            f"<i>Время: {escape(datetime.now(EKATERINBURG).strftime('%d.%m.%Y %H:%M'))}, Екатеринбург</i>"
         )

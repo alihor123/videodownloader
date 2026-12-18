@@ -11,11 +11,17 @@ from aiogram import Bot, Dispatcher, F
 from aiogram.client.default import DefaultBotProperties
 from aiogram.client.session.aiohttp import AiohttpSession
 from aiogram.client.telegram import TelegramAPIServer
+from aiogram.enums import ChatType
 from aiogram.exceptions import TelegramAPIError, TelegramBadRequest, TelegramRetryAfter
+from aiogram.filters import Command, CommandObject
 from aiogram.types import (
-    BotCommand, CallbackQuery, FSInputFile, InputMediaAudio, InputMediaDocument,
-    InputMediaPhoto, InputMediaVideo, Message,
+    BotCommand, BotCommandScopeAllGroupChats, CallbackQuery, FSInputFile,
+    InputMediaAudio, InputMediaDocument, InputMediaPhoto, InputMediaVideo, Message,
 )
+
+from fastapi import HTTPException
+
+from rate_limiter import RateLimiter
 
 from . import ui
 from .media_client import FileTooLarge, MediaClient, MediaError
@@ -24,6 +30,7 @@ from .storage import Storage
 
 logger = logging.getLogger(__name__)
 LINK = re.compile(r"(?:(all)\s+)?(https?://[^\s]+)", re.IGNORECASE)
+GROUP_CHAT_TYPES = {ChatType.GROUP, ChatType.SUPERGROUP}
 
 
 async def remove(message):
@@ -56,7 +63,10 @@ class Job:
 
     async def edit_status(self, text, markup=None):
         if self.status is None:
-            self.status = await self.message.answer(text, reply_markup=markup)
+            if self.message.chat.type in GROUP_CHAT_TYPES:
+                self.status = await self.message.reply(text, reply_markup=markup)
+            else:
+                self.status = await self.message.answer(text, reply_markup=markup)
         elif self.status.photo:
             await self.status.edit_caption(caption=text, reply_markup=markup)
         else:
@@ -206,24 +216,27 @@ class Dialogs:
     def __init__(self, settings, db):
         self.settings = settings
         self.db = db
-        self.jobs = {}
+        self.jobs: dict[tuple[int, int], Job] = {}
+        self.group_commands = RateLimiter(
+            settings.info_rate_limit_requests, settings.info_rate_limit_period_sec,
+        )
 
     def expire(self):
-        for user_id, job in list(self.jobs.items()):
+        for key, job in list(self.jobs.items()):
             if not job.busy and time.monotonic() - job.touched > 3600:
-                self.jobs.pop(user_id)
+                self.jobs.pop(key)
 
     async def search(self, message, url, manual):
         self.expire()
-        user_id = message.from_user.id
-        old = self.jobs.get(user_id)
+        key = (message.chat.id, message.from_user.id)
+        old = self.jobs.get(key)
         if old:
             await old.stop()
             if old.status:
                 with suppress(TelegramAPIError):
                     await old.edit_status("Открыта новая ссылка.")
         job = Job(message, url, manual=manual)
-        self.jobs[user_id] = job
+        self.jobs[key] = job
         await job.start(self.settings, self.db)
 
     async def message(self, message: Message):
@@ -234,31 +247,53 @@ class Dialogs:
         command = command.split("@")[0]
         if command in {"/start", "/help"}:
             return await message.answer(ui.HELP if command == "/help" else ui.WELCOME)
-        if command == "/stats" and await self.db.is_admin(user_id):
-            return await message.answer(await self.db.stats())
+        if command in {"/stats", "/users"}:
+            if not await self.db.is_admin(user_id):
+                return await message.answer("Эта команда доступна админам бота.")
+            report = await self.db.users() if command == "/users" else await self.db.stats()
+            return await message.answer(report)
         if command == "/add_admin" and user_id == self.settings.telegram_owner_id:
             argument = argument.strip()
             if not argument.isdecimal() or len(argument) > 16:
                 return await message.answer("Укажи Telegram ID. Пример: <code>/add_admin 123456789</code>")
             added = await self.db.add_admin(int(argument))
             return await message.answer("✅ Права выданы." if added else "Пользователь уже админ или ещё не запускал бота.")
-        match = LINK.fullmatch(text)
+        await self.download_link(message, text)
+
+    async def group_download(self, message: Message, command: CommandObject):
+        if not message.from_user or message.from_user.is_bot or message.sender_chat:
+            return
+        # Частые команды от одного пользователя не должны засорять чат ответами.
+        try:
+            self.group_commands.check(message.from_user.id)
+        except HTTPException:
+            return
+
+        await self.db.touch(message.from_user)
+        await self.download_link(message, command.args or "")
+
+    async def download_link(self, message: Message, text: str):
+        group = message.chat.type in GROUP_CHAT_TYPES
+        respond = message.reply if group else message.answer
+        match = LINK.fullmatch(text.strip())
         if not match or len(match[2]) > 2048:
-            return await message.answer("Пришлите одну ссылку на видео.")
+            hint = ("Пришлите команду <code>/dl</code> и одну ссылку на видео."
+                    if group else "Пришлите одну ссылку на видео.")
+            return await respond(hint)
         manual, url = match.groups()
 
-        job = self.jobs.get(user_id)
+        job = self.jobs.get((message.chat.id, message.from_user.id))
         if job and job.busy:
             await job.clear_prompt()
             job.pending = (message, url, bool(manual))
-            job.prompt = await message.answer("Сейчас идёт загрузка. Начать новую?", reply_markup=ui.replace(job.key))
+            job.prompt = await respond("Сейчас идёт загрузка. Начать новую?", reply_markup=ui.replace(job.key))
             return
         await self.search(message, url, bool(manual))
 
     async def callback(self, query: CallbackQuery):
-        await self.db.touch(query.from_user)
         action, _, data = query.data.partition(":")
-        if action in {"home", "help"}:
+        if action in {"home", "help"} and query.message.chat.type == ChatType.PRIVATE:
+            await self.db.touch(query.from_user)
             await query.answer()
             text = ui.HELP if action == "help" else ui.WELCOME
             if query.message.html_text != text or query.message.reply_markup:
@@ -267,11 +302,15 @@ class Dialogs:
             return
 
         key, _, index = data.partition(":")
-        job = self.jobs.get(query.from_user.id)
+        dialog_key = (query.message.chat.id, query.from_user.id)
+        job = self.jobs.get(dialog_key)
         prompt = action in {"replace", "keep"}
         current = (job.prompt if prompt else job.status) if job else None
         if not current or key != job.key or current.message_id != query.message.message_id:
-            return await query.answer("Эта кнопка уже устарела.")
+            text = ("Эта кнопка доступна автору запроса."
+                    if query.message.chat.type in GROUP_CHAT_TYPES else "Эта кнопка уже устарела.")
+            return await query.answer(text)
+        await self.db.touch(query.from_user)
         job.touched = time.monotonic()
         if job.sending and not prompt:
             return await query.answer("Файл уже отправляется.")
@@ -291,7 +330,7 @@ class Dialogs:
         elif action == "cancel":
             await job.stop()
             await job.edit_status("Загрузка отменена.")
-            self.jobs.pop(query.from_user.id, None)
+            self.jobs.pop(dialog_key, None)
         elif not job.busy:
             if action == "pick" and index.isdecimal() and int(index) < len(job.items):
                 job.selected = int(index)
@@ -300,6 +339,14 @@ class Dialogs:
                 await job.show_choices()
             elif action == "retry":
                 await job.start(self.settings, self.db)
+
+
+def register_handlers(dp: Dispatcher, dialogs: Dialogs):
+    dp.message.register(dialogs.message, F.chat.type == ChatType.PRIVATE)
+    dp.message.register(dialogs.group_download, F.chat.type.in_(GROUP_CHAT_TYPES), Command("dl"))
+    dp.callback_query.register(
+        dialogs.callback, F.message.chat.type.in_(GROUP_CHAT_TYPES | {ChatType.PRIVATE}), F.data,
+    )
 
 
 async def run(settings):
@@ -312,8 +359,7 @@ async def run(settings):
               default=DefaultBotProperties(parse_mode="HTML"))
     dialogs = Dialogs(settings, db)
     dp = Dispatcher()
-    dp.message.register(dialogs.message, F.chat.type == "private")
-    dp.callback_query.register(dialogs.callback, F.message.chat.type == "private", F.data)
+    register_handlers(dp, dialogs)
     async with bot:
         try:
             await db.open()
@@ -321,6 +367,10 @@ async def run(settings):
                 BotCommand(command="start", description="Главное меню"),
                 BotCommand(command="help", description="Как скачать видео"),
             ])
+            await bot.set_my_commands(
+                [BotCommand(command="dl", description="Скачать видео по ссылке")],
+                scope=BotCommandScopeAllGroupChats(),
+            )
             await dp.start_polling(bot, handle_signals=False, close_bot_session=False, handle_as_tasks=False)
         finally:
             active = [job.stop() for job in dialogs.jobs.values() if job.busy]

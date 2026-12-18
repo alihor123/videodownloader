@@ -46,6 +46,19 @@ class StorageTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Скачивания: <b>1</b>", stats)
         self.assertIn("Ошибки: <b>1</b>", stats)
 
+    async def test_users_report_lists_active_users_and_sent_downloads(self):
+        await self.storage.touch(self.make_user(200, "<имя>"))
+        request_id = await self.storage.begin(200, "youtube", {})
+        await self.storage.finish(request_id, "sent", "task-1", "file", 1024)
+
+        report = await self.storage.users()
+
+        self.assertIn("Пользователи: <b>2</b>", report)
+        self.assertIn("Активные сегодня: <b>1</b>", report)
+        self.assertIn("Активные за 7 дней: <b>1</b>", report)
+        self.assertIn("&lt;имя&gt; · <code>200</code> · скачиваний 1", report)
+        self.assertNotIn("<code>100</code>", report)
+
     async def test_concurrent_touches_preserve_admin_role(self):
         await self.storage.touch(self.make_user(200))
         await self.storage.add_admin(200)

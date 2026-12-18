@@ -1,16 +1,19 @@
 import asyncio
 import tempfile
 import unittest
+from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
 import httpx
+from aiogram import Bot, Dispatcher
+from aiogram.types import BotFullInfo, Chat, Message, Update, User
 
 from app import app
 from bot import ui
-from bot.handlers import Dialogs, Job
+from bot.handlers import Dialogs, Job, register_handlers
 from bot.media_client import MediaClient, MediaError
 from config import settings
 from media import tasks
@@ -86,7 +89,7 @@ class TelegramTests(unittest.IsolatedAsyncioTestCase):
         status.message_id = 42
         job = Job(message, "https://youtu.be/uMDILUrRK-k", status=status, items=[{"kind": "video"}])
         dialogs = Dialogs(settings, AsyncMock())
-        dialogs.jobs[100] = job
+        dialogs.jobs[(status.chat.id, 100)] = job
         query = AsyncMock()
         query.from_user.id = 100
         query.data = f"pick:{job.key}:0"
@@ -125,12 +128,13 @@ class TelegramTests(unittest.IsolatedAsyncioTestCase):
                 patch.object(MediaClient, "prepare", side_effect=preparing), \
                 patch.object(MediaClient, "cancel") as cancel:
             await dialogs.message(message)
-            job = dialogs.jobs[42]
+            job = dialogs.jobs[(message.chat.id, 42)]
             await asyncio.wait_for(started.wait(), timeout=3)
             self.assertEqual(job.selected, 1)
             buttons = status.edit_text.await_args.kwargs["reply_markup"].inline_keyboard
             self.assertEqual([row[0].text for row in buttons], ["Выбрать качество", "Отмена"])
             query = AsyncMock()
+            status.chat.id = message.chat.id
             query.message = status
             query.from_user.id = 42
             query.data = buttons[0][0].callback_data
@@ -155,12 +159,101 @@ class TelegramTests(unittest.IsolatedAsyncioTestCase):
             for prefix in ("all ", "All  ", "ALL\n"):
                 message.text = prefix + url
                 await dialogs.message(message)
-                await dialogs.jobs[42].task
+                await dialogs.jobs[(message.chat.id, 42)].task
                 lookup.assert_awaited_with(url)
                 download.assert_not_awaited()
         for message.text in ("Привет", "all", url + " " + url):
             await dialogs.message(message)
             message.answer.assert_awaited_with("Пришлите одну ссылку на видео.")
+
+    async def test_group_dispatch_and_rate_limit(self):
+        dialogs = Dialogs(settings, AsyncMock())
+        dialogs.group_commands.max_requests = 1
+        dp = Dispatcher()
+        register_handlers(dp, dialogs)
+        bot = Bot("100:fake")
+        bot._me = BotFullInfo.model_construct(id=100, is_bot=True, first_name="Bot", username="trueloaderbot")
+        url = "https://youtu.be/uMDILUrRK-k"
+
+        async def send(number, text, chat_id=-200, user_id=42, chat_type="group", sender_chat=None):
+            await dp.feed_update(bot, Update(update_id=number, message=Message(
+                message_id=number, date=datetime.now(timezone.utc), text=text,
+                chat=Chat(id=chat_id, type=chat_type),
+                from_user=User(id=user_id, is_bot=False, first_name="Test"),
+                sender_chat=sender_chat,
+            )))
+
+        async with bot:
+            with patch.object(Message, "reply", new_callable=AsyncMock) as reply, \
+                    patch.object(Job, "execute", new_callable=AsyncMock) as execute:
+                await send(1, url)
+                await send(2, f"/dl@otherbot {url}")
+                await send(3, "/users")
+                await send(4, f"/dl {url}", sender_chat=Chat(id=-200, type="group"))
+                reply.assert_not_awaited()
+
+                await send(5, f"/dl {url}")
+                await send(6, f"/dl@trueloaderbot {url}", chat_id=-300, chat_type="supergroup")
+                await send(7, f"/dl@trueloaderbot all {url}", user_id=43, chat_id=-300, chat_type="supergroup")
+                await asyncio.gather(*(job.task for job in dialogs.jobs.values()))
+
+                self.assertEqual(set(dialogs.jobs), {(-200, 42), (-300, 43)})
+                self.assertFalse(dialogs.jobs[(-200, 42)].manual)
+                self.assertTrue(dialogs.jobs[(-300, 43)].manual)
+                self.assertEqual(execute.await_count, 2)
+                self.assertEqual(reply.await_count, 2)
+
+    async def test_group_buttons_require_original_chat_and_author(self):
+        dialogs = Dialogs(settings, AsyncMock())
+        message = AsyncMock()
+        message.chat.type = "group"
+        message.chat.id = -100
+        message.from_user.id = 42
+        message.text = "/dl https://youtu.be/uMDILUrRK-k"
+        status = message.reply.return_value
+        status.chat.type = "group"
+        status.chat.id = -100
+        status.message_id = 7
+        status.photo = None
+        with patch.object(Job, "execute", new_callable=AsyncMock):
+            await dialogs.search(message, "https://youtu.be/uMDILUrRK-k", False)
+            job = dialogs.jobs[(-100, 42)]
+            await job.task
+        for user_id, chat_id in ((43, -100), (42, -101)):
+            query = AsyncMock()
+            query.from_user.id = user_id
+            query.message.chat.type = "group"
+            query.message.chat.id = chat_id
+            query.message.message_id = 7
+            query.data = f"cancel:{job.key}"
+            await dialogs.callback(query)
+            query.answer.assert_awaited_with("Эта кнопка доступна автору запроса.")
+        self.assertIn((-100, 42), dialogs.jobs)
+        status.edit_text.assert_not_awaited()
+
+        query = AsyncMock()
+        query.from_user.id = 42
+        query.message = status
+        query.data = f"cancel:{job.key}"
+        await dialogs.callback(query)
+        status.edit_text.assert_awaited_once()
+        self.assertNotIn((-100, 42), dialogs.jobs)
+
+    async def test_users_report_requires_admin(self):
+        db = AsyncMock()
+        dialogs = Dialogs(settings, db)
+        message = AsyncMock()
+        message.from_user.id = 42
+        message.text = "/users"
+        db.is_admin.return_value = False
+        await dialogs.message(message)
+        db.users.assert_not_awaited()
+
+        db.is_admin.return_value = True
+        db.users.return_value = "Список пользователей"
+        await dialogs.message(message)
+        db.users.assert_awaited_once()
+        message.answer.assert_awaited_with("Список пользователей")
 
     async def test_oversize_stream(self):
         def respond(request):
