@@ -244,7 +244,10 @@ def build_format_list(info, extra_fast_heights=(), *, include_video_only=False, 
         media_format = video_by_quality[display_height]
         selector_height = media_format["height"]
         has_audio = has_audio_stream(media_format)
-        size = get_filesize(media_format) + (0 if has_audio else max_audio_size)
+        video_size = get_filesize(media_format)
+        size = video_size + (0 if has_audio else max_audio_size)
+        if include_sizes and not has_audio and (not video_size or not max_audio_size):
+            size = 0
         item = {"height": selector_height, "kind": "video", "label": f"{display_height}p", "ext": "mp4",
                 "size": format_filesize(size), "size_bytes": int(size or 0), "fast": selector_height in fast_by_height}
         if include_sizes:

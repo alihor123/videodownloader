@@ -70,6 +70,22 @@ class StorageTests(unittest.IsolatedAsyncioTestCase):
         await self.storage.set_auto_download(chat_id, False)
         self.assertFalse(await self.storage.auto_download_enabled(chat_id))
 
+    async def test_group_caption_settings_survive_reopen(self):
+        chat_id = -1001234567890
+        await self.storage.set_auto_download(chat_id, True)
+        self.assertEqual(await self.storage.list_groups(0, 9), [])
+        await self.storage.remember_group(chat_id, "Тестовая группа")
+        self.assertFalse(await self.storage.group_hides_caption(chat_id))
+        self.assertTrue(await self.storage.set_group_caption_hidden(chat_id, True))
+        await self.storage.remember_group(chat_id, "Тестовая группа")
+        await self.storage.close()
+        await self.storage.open()
+        group, = await self.storage.list_groups(0, 9)
+        self.assertEqual((group.chat_id, group.title), (chat_id, "Тестовая группа"))
+        self.assertTrue(group.hide_caption)
+        self.assertTrue(await self.storage.auto_download_enabled(chat_id))
+        self.assertFalse(await self.storage.group_hides_caption(chat_id - 1))
+
     async def test_concurrent_touches_preserve_admin_role(self):
         await self.storage.touch(self.make_user(200))
         await self.storage.add_admin(200)

@@ -114,6 +114,13 @@ class PlatformsTest(unittest.TestCase):
         self.assertEqual([item["short_side"] for item in formats], [576, 720, 1080])
         self.assertEqual([item["label"] for item in formats], ["540p", "720p", "1080p"])
 
+    def test_telegram_does_not_count_only_one_track_as_total_size(self):
+        video = {"width": 720, "height": 1280, "ext": "mp4", "vcodec": "h264", "acodec": "none"}
+        audio = {"ext": "m4a", "vcodec": "none", "acodec": "aac", "abr": 128}
+        for source in ([video, dict(audio, filesize=10)], [dict(video, filesize=100), audio]):
+            item = build_format_list({"formats": source}, include_sizes=True)[0]
+            self.assertEqual(item["size_bytes"], 0)
+
     def test_portrait_formats_do_not_round_540p_to_a_second_720p(self):
         """Проверяет отдельные подписи качества 540p и 720p у вертикальных форматов."""
         formats = build_format_list({"formats": [

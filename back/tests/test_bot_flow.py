@@ -4,7 +4,6 @@ import unittest
 from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
-from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
@@ -49,18 +48,21 @@ class TelegramTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual((await api.delete(endpoint, headers=other)).status_code, 404)
                     self.assertEqual((await api.delete(endpoint, headers=headers)).json()["status"], "cancelled")
 
-    async def test_downloads_send_caption_and_clean_temp_file(self):
-        for kind, mode in (("video", "fast"), ("video", "file"), ("audio", "file")):
-            with self.subTest(kind=kind, mode=mode), tempfile.TemporaryDirectory() as folder:
+    async def test_downloads_apply_caption_setting_and_clean_temp_file(self):
+        for kind, mode, hidden in (("video", "fast", False), ("video", "file", False),
+                                   ("audio", "file", False), ("video", "file", True)):
+            with self.subTest(kind=kind, mode=mode, hidden=hidden), tempfile.TemporaryDirectory() as folder:
                 config = SimpleNamespace(telegram_data_dir=Path(folder), telegram_cloud_mode=False)
                 message = AsyncMock()
                 message.from_user.id = 42
+                message.chat.type = "supergroup" if hidden else "private"
                 item = {"kind": kind, "ext": "mp3" if kind == "audio" else "mp4", "height": 128, "fast": mode == "fast"}
                 job = Job(message, "https://youtu.be/uMDILUrRK-k", selected=0, items=[item])
                 job.status = AsyncMock()
                 job.info = {"platform": "youtube", "title": "Проверка"}
                 db = AsyncMock()
                 db.begin.return_value = 1
+                db.group_hides_caption.return_value = hidden
 
                 def respond(request):
                     if request.url.path.endswith("/handoff"):
@@ -77,9 +79,10 @@ class TelegramTests(unittest.IsolatedAsyncioTestCase):
                     client = MediaClient(settings, 42)
                     async with client.http:
                         await job.download(client, db, config)
+                self.assertEqual(client.limit, ui.LIMIT)
                 media = job.status.edit_media.await_args.kwargs["media"]
                 self.assertEqual(media.type, kind)
-                self.assertEqual(media.caption, "Скачано с помощью @trueloaderbot")
+                self.assertEqual(media.caption, None if hidden else "Скачано с помощью @trueloaderbot")
                 message.answer_video.assert_not_awaited()
                 message.answer_audio.assert_not_awaited()
                 db.finish.assert_awaited_once_with(1, "sent", client.task_id, mode, 5)
@@ -331,6 +334,7 @@ class TelegramTests(unittest.IsolatedAsyncioTestCase):
         message = AsyncMock()
         message.chat.type = "group"
         message.chat.id = -100
+        message.chat.title = "Тестовая группа"
         message.from_user.id = 42
         message.text = "/dl https://youtu.be/uMDILUrRK-k"
         status = message.answer.return_value
@@ -342,6 +346,7 @@ class TelegramTests(unittest.IsolatedAsyncioTestCase):
             await dialogs.search(message, "https://youtu.be/uMDILUrRK-k", False)
             job = dialogs.jobs[(-100, 42)]
             await job.task
+        dialogs.db.remember_group.assert_awaited_once_with(-100, "Тестовая группа")
         for user_id, chat_id in ((43, -100), (42, -101)):
             query = AsyncMock()
             query.from_user.id = user_id
@@ -350,7 +355,7 @@ class TelegramTests(unittest.IsolatedAsyncioTestCase):
             query.message.message_id = 7
             query.data = f"cancel:{job.key}"
             await dialogs.callback(query)
-            query.answer.assert_awaited_with("Эта кнопка доступна автору запроса.")
+            query.answer.assert_awaited_with("❌ Эта кнопка доступна автору запроса.")
         self.assertIn((-100, 42), dialogs.jobs)
         status.edit_text.assert_not_awaited()
 
@@ -359,7 +364,8 @@ class TelegramTests(unittest.IsolatedAsyncioTestCase):
         query.message = status
         query.data = f"cancel:{job.key}"
         await dialogs.callback(query)
-        status.edit_text.assert_awaited_once()
+        status.delete.assert_awaited_once()
+        status.edit_text.assert_not_awaited()
         self.assertNotIn((-100, 42), dialogs.jobs)
 
     async def test_users_report_requires_admin(self):
@@ -377,6 +383,31 @@ class TelegramTests(unittest.IsolatedAsyncioTestCase):
         await dialogs.message(message)
         db.users.assert_awaited_once()
         message.answer.assert_awaited_with("Список пользователей")
+
+    async def test_group_settings_require_system_admin_on_command_and_button(self):
+        db = AsyncMock()
+        dialogs = Dialogs(settings, db)
+        message = AsyncMock()
+        message.from_user.id = 42
+        message.text = "/groups"
+        query = AsyncMock()
+        query.from_user.id = 42
+        query.data = "groups:0:-100:1"
+
+        db.is_admin.return_value = False
+        await dialogs.message(message)
+        await dialogs.group_settings_callback(query)
+        db.list_groups.assert_not_awaited()
+        db.set_group_caption_hidden.assert_not_awaited()
+
+        db.is_admin.return_value = True
+        db.list_groups.return_value = [SimpleNamespace(chat_id=-100, title="Группа", hide_caption=False)]
+        await dialogs.message(message)
+        markup = message.answer.await_args.kwargs["reply_markup"]
+        self.assertEqual(markup.inline_keyboard[0][0].callback_data, query.data)
+        await dialogs.group_settings_callback(query)
+        db.set_group_caption_hidden.assert_awaited_once_with(-100, True)
+        query.message.edit_text.assert_awaited_once()
 
     async def test_oversize_stream(self):
         def respond(request):

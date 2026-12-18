@@ -7,7 +7,8 @@ from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 HELP = (
     "🎬 Пришли ссылку на видео. Я подберу качество и начну загрузку.\n"
-    "Если файл больше 100 МБ или размер неизвестен, покажу варианты.\n\n"
+    "Файлы до 50 МБ скачиваю сразу. Для Instagram и TikTok попробую скачивание и без данных о размере. "
+    "Для крупных файлов и остальных ссылок с неизвестным размером покажу варианты.\n\n"
     "<b>Хочешь выбрать качество или скачать MP3?</b>\n"
     "Напиши <code>all</code> или <code>/all</code> перед ссылкой. Можно также нажать «Выбрать качество» во время загрузки.\n\n"
     "<code>all https://youtu.be/...</code>\n\n"
@@ -27,12 +28,14 @@ TOO_LARGE = "Блин, извини! Видео слишком большое. T
 CAPTION = "Скачано с помощью @trueloaderbot"
 LIMIT = 2000 * 1024 * 1024
 CLOUD_LIMIT = 50 * 1024 * 1024
-AUTO_LIMIT = 100 * 1024 * 1024
+AUTO_LIMIT = 50 * 1024 * 1024
+AUTO_UNKNOWN_SIZE = {"instagram", "tiktok"}
+GROUP_PAGE_SIZE = 8
 
 
 def error(text: str) -> str:
-    """Возвращает безопасный HTML-текст ошибки в виде цитаты."""
-    return f"❌ <blockquote>{escape(str(text), quote=True)}</blockquote>"
+    """Показывает ошибку обычным текстом и экранирует HTML."""
+    return f"❌ {escape(str(text), quote=True)}"
 
 
 def formats(info: dict, limit=LIMIT) -> list[dict]:
@@ -52,7 +55,7 @@ def formats(info: dict, limit=LIMIT) -> list[dict]:
     return result
 
 
-def automatic_index(items: list[dict]) -> int | None:
+def automatic_index(items: list[dict], platform: str | None = None) -> int | None:
     """Сначала выбираем качество, потом проверяем размер именно этого варианта."""
     candidates = []
     for index, item in enumerate(items):
@@ -64,7 +67,9 @@ def automatic_index(items: list[dict]) -> int | None:
 
     _, _, index = max(candidates)
     size = items[index]["size_bytes"]
-    return index if 0 < size <= AUTO_LIMIT else None
+    if 0 < size <= AUTO_LIMIT or (size == 0 and platform in AUTO_UNKNOWN_SIZE):
+        return index
+    return None
 
 
 def card(info: dict) -> str:
@@ -102,6 +107,25 @@ def choices(items: list[dict], key: str) -> InlineKeyboardMarkup:
         rows.append([InlineKeyboardButton(
             text=format_label(item), callback_data=f"pick:{key}:{index}",
         )])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def group_choices(groups, page: int, has_next: bool) -> InlineKeyboardMarkup:
+    rows = []
+    for group in groups:
+        state = "без подписи" if group.hide_caption else "с подписью"
+        next_state = int(not group.hide_caption)
+        rows.append([InlineKeyboardButton(
+            text=f"{group.title[:42]} · {state}",
+            callback_data=f"groups:{page}:{group.chat_id}:{next_state}",
+        )])
+    navigation = []
+    if page:
+        navigation.append(InlineKeyboardButton(text="Назад", callback_data=f"groups:{page - 1}"))
+    if has_next:
+        navigation.append(InlineKeyboardButton(text="Дальше", callback_data=f"groups:{page + 1}"))
+    if navigation:
+        rows.append(navigation)
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 

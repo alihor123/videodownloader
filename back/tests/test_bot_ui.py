@@ -37,6 +37,15 @@ class BotUiTests(unittest.TestCase):
             dict(video, kind="audio"), {"kind": "video", "label": "720p"},
         ]))
 
+    def test_unknown_size_is_automatic_only_for_instagram_and_tiktok(self):
+        item = {"kind": "video", "short_side": 540, "size_bytes": 0}
+        self.assertEqual(ui.AUTO_LIMIT, 50 * 1024 * 1024)
+        for platform in ("instagram", "tiktok"):
+            self.assertEqual(ui.automatic_index([item], platform), 0)
+            self.assertIsNone(ui.automatic_index([dict(item, short_side=721)], platform))
+            self.assertIsNone(ui.automatic_index([dict(item, size_bytes=ui.AUTO_LIMIT + 1)], platform))
+        self.assertIsNone(ui.automatic_index([item], "youtube"))
+
     def test_cloud_limit(self):
         item = {"kind": "video", "size_bytes": ui.CLOUD_LIMIT + 1}
         self.assertEqual(ui.formats({"formats": [item]}, ui.CLOUD_LIMIT), [])
@@ -49,8 +58,8 @@ class BotUiTests(unittest.TestCase):
         self.assertIn("Автор &amp; друг", result)
         self.assertLessEqual(len(result), 1024)
 
-    def test_error_escapes_html_in_quote(self):
-        self.assertEqual(ui.error("<ошибка>"), "❌ <blockquote>&lt;ошибка&gt;</blockquote>")
+    def test_error_escapes_html_and_uses_plain_text(self):
+        self.assertEqual(ui.error("<ошибка>"), "❌ &lt;ошибка&gt;")
 
     def test_choices_show_only_formats_with_size_and_fast(self):
         keyboard = ui.choices([

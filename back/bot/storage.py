@@ -50,6 +50,14 @@ class ChatSettings(Base):
     auto_download: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
 
 
+class BotGroup(Base):
+    __tablename__ = "bot_groups"
+
+    chat_id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=False)
+    title: Mapped[str] = mapped_column(String(255), nullable=False)
+    hide_caption: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+
+
 class DownloadRequest(Base):
     __tablename__ = "download_requests"
 
@@ -149,6 +157,31 @@ class Storage:
                 },
             ))
             await session.commit()
+
+    async def remember_group(self, chat_id: int, title: str) -> None:
+        async with self._session() as session:
+            statement = insert(BotGroup).values(chat_id=chat_id, title=title)
+            await session.execute(statement.on_conflict_do_nothing(index_elements=[BotGroup.chat_id]))
+            await session.commit()
+
+    async def list_groups(self, offset: int, limit: int) -> list[BotGroup]:
+        async with self._session() as session:
+            result = await session.scalars(
+                select(BotGroup).order_by(BotGroup.title, BotGroup.chat_id).offset(offset).limit(limit)
+            )
+            return list(result)
+
+    async def group_hides_caption(self, chat_id: int) -> bool:
+        async with self._session() as session:
+            return bool(await session.scalar(select(BotGroup.hide_caption).where(BotGroup.chat_id == chat_id)))
+
+    async def set_group_caption_hidden(self, chat_id: int, hidden: bool) -> bool:
+        async with self._session() as session:
+            result = await session.execute(
+                update(BotGroup).where(BotGroup.chat_id == chat_id).values(hide_caption=hidden)
+            )
+            await session.commit()
+            return bool(result.rowcount)
 
     async def auto_download_enabled(self, chat_id: int) -> bool:
         async with self._session() as session:

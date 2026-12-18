@@ -34,6 +34,7 @@ LINK = re.compile(r"(?:(all)\s+)?(https?://[^\s]+)", re.IGNORECASE)
 BARE_DOWNLOAD = re.compile(r"\s*(dl|all)\s+((?:all\s+)?https?://\S+)\s*\Z", re.IGNORECASE)
 GROUP_LINK = re.compile(r"\s*https?://\S+\s*\Z", re.IGNORECASE)
 GROUP_CHAT_TYPES = {ChatType.GROUP, ChatType.SUPERGROUP}
+GROUP_ACTION = re.compile(r"groups:([0-9]{1,6})(?::(-[0-9]{1,16}):([01]))?")
 
 
 async def remove(message):
@@ -118,13 +119,13 @@ class Job:
                 pass
         await self.edit_status(caption, markup)
 
-    async def deliver(self, path, item, cloud):
+    async def deliver(self, path, item, cloud, caption=ui.CAPTION):
         self.sending = True
         with suppress(TelegramAPIError):
             await self.edit_status("📤 Отправляем в Telegram…")
         # Локальный Bot API сам читает файл по пути.
         media = FSInputFile(path) if cloud else path.as_uri()
-        options = dict(media=media, caption=ui.CAPTION)
+        options = dict(media=media, caption=caption)
         if item["kind"] == "audio":
             result = InputMediaAudio(title=self.info["title"][:128], **options)
         elif path.suffix == ".mp4":
@@ -138,8 +139,6 @@ class Job:
         record = await db.begin(self.message.from_user.id, self.info["platform"], item)
         result = "failed"
         try:
-            if not self.manual:
-                client.limit = min(client.limit, ui.AUTO_LIMIT)
             await client.prepare(self.url, item, self.report)
             path = settings.telegram_data_dir / f"{client.task_id}.mp4"
             try:
@@ -149,14 +148,14 @@ class Job:
                     await client.save(path, self.report)
                 if client.size > client.limit:
                     raise FileTooLarge()
-                await self.deliver(path, item, settings.telegram_cloud_mode)
+                caption = ui.CAPTION
+                chat = self.message.chat
+                if chat.type in GROUP_CHAT_TYPES and await db.group_hides_caption(chat.id):
+                    caption = None
+                await self.deliver(path, item, settings.telegram_cloud_mode, caption)
                 result = "sent"
             finally:
                 path.unlink(missing_ok=True)
-        except FileTooLarge:
-            if not self.manual:
-                result = "cancelled"
-            raise
         except asyncio.CancelledError:
             result = "cancelled"
             raise
@@ -176,7 +175,7 @@ class Job:
                         if not self.items:
                             raise MediaError(ui.TOO_LARGE if self.info.get("formats") else "Нет доступных форматов.")
                         if not self.manual:
-                            self.selected = ui.automatic_index(self.items)
+                            self.selected = ui.automatic_index(self.items, self.info.get("platform"))
                         if self.selected is None:
                             await self.show_choices()
                         else:
@@ -192,9 +191,6 @@ class Job:
                     await client.cancel()
                     raise
         except Exception as error:
-            if isinstance(error, FileTooLarge) and not self.manual:
-                await self.show_choices()
-                return
             if isinstance(error, MediaError):
                 reason = str(error)
             else:
@@ -241,6 +237,8 @@ class Dialogs:
             if old.status:
                 with suppress(TelegramAPIError):
                     await old.edit_status("Открыта новая ссылка.")
+        if message.chat.type in GROUP_CHAT_TYPES and message.chat.title:
+            await self.db.remember_group(message.chat.id, message.chat.title)
         job = Job(message, url, manual=manual, delete_command=delete_command)
         self.jobs[key] = job
         await job.start(self.settings, self.db)
@@ -253,18 +251,44 @@ class Dialogs:
         command = command.split("@")[0]
         if command in {"/start", "/help"}:
             return await message.answer(ui.HELP if command == "/help" else ui.WELCOME)
-        if command in {"/stats", "/users"}:
+        if command in {"/stats", "/users", "/groups"}:
             if not await self.db.is_admin(user_id):
-                return await message.answer("Эта команда доступна админам бота.")
+                return await message.answer(ui.error("Эта команда доступна админам бота."))
+            if command == "/groups":
+                return await self.show_groups(message.answer, page=0)
             report = await self.db.users() if command == "/users" else await self.db.stats()
             return await message.answer(report)
-        if command == "/add_admin" and user_id == self.settings.telegram_owner_id:
+        if command == "/add_admin":
+            if user_id != self.settings.telegram_owner_id:
+                return await message.answer(ui.error("Эта команда доступна владельцу бота."))
             argument = argument.strip()
             if not argument.isdecimal() or len(argument) > 16:
-                return await message.answer("Укажи Telegram ID. Пример: <code>/add_admin 123456789</code>")
+                return await message.answer(ui.error("Укажи числовой Telegram ID.") + "\n<code>/add_admin 123456789</code>")
             added = await self.db.add_admin(int(argument))
-            return await message.answer("✅ Права выданы." if added else "Пользователь уже админ или ещё не запускал бота.")
+            result = "✅ Права выданы." if added else ui.error("Пользователь уже админ или ещё не запускал бота.")
+            return await message.answer(result)
         await self.download_link(message, text)
+
+    async def show_groups(self, respond, page: int):
+        size = ui.GROUP_PAGE_SIZE
+        groups = await self.db.list_groups(page * size, size + 1)
+        if not groups and page == 0:
+            return await respond("Группы появятся в списке после первого запроса на скачивание.")
+        markup = ui.group_choices(groups[:size], page, len(groups) > size)
+        await respond("<b>Подпись под файлами</b>\nНажми на группу, чтобы поменять настройку.", reply_markup=markup)
+
+    async def group_settings_callback(self, query: CallbackQuery):
+        if not await self.db.is_admin(query.from_user.id):
+            return await query.answer(ui.error("Эта кнопка доступна админам бота."))
+        action = GROUP_ACTION.fullmatch(query.data or "")
+        if not action:
+            return await query.answer(ui.error("Эта кнопка уже устарела."))
+        page, chat_id, hidden = action.groups()
+        if chat_id and not await self.db.set_group_caption_hidden(int(chat_id), hidden == "1"):
+            return await query.answer(ui.error("Группа не найдена."))
+        await query.answer()
+        with suppress(TelegramBadRequest):
+            await self.show_groups(query.message.edit_text, int(page))
 
     async def command_download(self, message: Message, command: CommandObject):
         await self.handle_download_command(message, command.command, command.args or "")
@@ -314,13 +338,13 @@ class Dialogs:
                 try:
                     member = await bot.get_chat_member(message.chat.id, message.from_user.id)
                 except TelegramAPIError:
-                    return await message.answer("Не удалось проверить права. Добавь бота в админы группы.")
+                    return await message.answer(ui.error("Не удалось проверить права. Добавь бота в админы группы."))
                 is_admin = member.status in {ChatMemberStatus.ADMINISTRATOR, ChatMemberStatus.CREATOR}
         else:
             return
 
         if not is_admin:
-            return await message.answer("Эта команда доступна админам группы и videoloader.")
+            return await message.answer(ui.error("Эта команда доступна админам группы и videoloader."))
         enabled = command.command.lower() in {"dlon", "dlonn"}
         await self.db.set_auto_download(message.chat.id, enabled)
         text = ("Автоскачивание включено. Можно присылать ссылки без команды."
@@ -364,7 +388,7 @@ class Dialogs:
         if not current or key != job.key or current.message_id != query.message.message_id:
             text = ("Эта кнопка доступна автору запроса."
                     if query.message.chat.type in GROUP_CHAT_TYPES else "Эта кнопка уже устарела.")
-            return await query.answer(text)
+            return await query.answer(ui.error(text))
         await self.db.touch(query.from_user)
         job.touched = time.monotonic()
         if job.sending and not prompt:
@@ -384,8 +408,8 @@ class Dialogs:
             await job.show_choices()
         elif action == "cancel":
             await job.stop()
-            await job.edit_status("Загрузка отменена.")
             self.jobs.pop(dialog_key, None)
+            await remove(job.status)
         elif not job.busy:
             if action == "pick" and index.isdecimal() and int(index) < len(job.items):
                 job.selected = int(index)
@@ -406,6 +430,9 @@ def register_handlers(dp: Dispatcher, dialogs: Dialogs):
     )
     dp.message.register(dialogs.group_link, group_filter, F.text.regexp(GROUP_LINK))
     dp.message.register(dialogs.message, F.chat.type == ChatType.PRIVATE)
+    dp.callback_query.register(
+        dialogs.group_settings_callback, F.message.chat.type == ChatType.PRIVATE, F.data.startswith("groups:"),
+    )
     dp.callback_query.register(
         dialogs.callback, F.message.chat.type.in_(GROUP_CHAT_TYPES | {ChatType.PRIVATE}), F.data,
     )
