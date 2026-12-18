@@ -1,5 +1,5 @@
 import re
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import parse_qs, urlsplit, urlunsplit
 
 
 # Один список для проверки ссылок, worker и подсказок на фронте.
@@ -27,6 +27,21 @@ def detect_platform(url):
     except ValueError:
         pass
     raise ValueError("Эта ссылка не поддерживается")
+
+
+def is_vk_clip(url: str) -> bool:
+    """Распознаёт ссылку на отдельный клип, в том числе открытый поверх страницы."""
+    try:
+        if detect_platform(url)["id"] != "vk":
+            return False
+    except ValueError:
+        return False
+
+    parsed = urlsplit(url)
+    clip = r"clip-?[0-9]+_[0-9]+"
+    if re.fullmatch(clip, parsed.path.strip("/")):
+        return True
+    return any(re.fullmatch(clip, value.split("/", 1)[0]) for value in parse_qs(parsed.query).get("z", []))
 
 
 def normalize_platform_url(url, platform):

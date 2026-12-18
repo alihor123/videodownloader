@@ -37,7 +37,7 @@ class BotUiTests(unittest.TestCase):
             dict(video, kind="audio"), {"kind": "video", "label": "720p"},
         ]))
 
-    def test_unknown_size_is_automatic_only_for_instagram_and_tiktok(self):
+    def test_unknown_size_is_automatic_for_instagram_and_tiktok(self):
         item = {"kind": "video", "short_side": 540, "size_bytes": 0}
         self.assertEqual(ui.AUTO_LIMIT, 50 * 1024 * 1024)
         for platform in ("instagram", "tiktok"):
@@ -45,6 +45,26 @@ class BotUiTests(unittest.TestCase):
             self.assertIsNone(ui.automatic_index([dict(item, short_side=721)], platform))
             self.assertIsNone(ui.automatic_index([dict(item, size_bytes=ui.AUTO_LIMIT + 1)], platform))
         self.assertIsNone(ui.automatic_index([item], "youtube"))
+
+    def test_vk_unknown_size_autodownload_requires_a_clip_link(self):
+        item = {"kind": "video", "short_side": 540, "size_bytes": 0}
+        for url in (
+            "https://vk.com/clip30014565_456240946",
+            "https://vkvideo.ru/clip-74006511_456247211/",
+            "https://vk.com/clips-74006511?z=clip-74006511_456247211",
+            "https://m.vk.com/clips?z=clip-74006511_456247211%2Ffeed",
+        ):
+            self.assertEqual(ui.automatic_index([item], "vk", url), 0)
+            self.assertIsNone(ui.automatic_index([dict(item, size_bytes=ui.AUTO_LIMIT + 1)], "vk", url))
+            self.assertIsNone(ui.automatic_index([dict(item, short_side=1080)], "vk", url))
+
+        for url in (
+            "https://vk.com/video276849682_170681728",
+            "https://vk.com/clips-74006511",
+            "https://vk.com/clips?z=video-74006511_456247211",
+            "https://example.com/clip30014565_456240946",
+        ):
+            self.assertIsNone(ui.automatic_index([item], "vk", url))
 
     def test_cloud_limit(self):
         item = {"kind": "video", "size_bytes": ui.CLOUD_LIMIT + 1}

@@ -176,7 +176,7 @@ class Job:
                         if not self.items:
                             raise MediaError(ui.TOO_LARGE if self.info.get("formats") else "Нет доступных форматов.")
                         if not self.manual:
-                            self.selected = ui.automatic_index(self.items, self.info.get("platform"))
+                            self.selected = ui.automatic_index(self.items, self.info.get("platform"), self.url)
                         if self.selected is None:
                             await self.show_choices()
                         else:

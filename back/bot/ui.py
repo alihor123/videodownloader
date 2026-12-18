@@ -4,10 +4,12 @@ from html import escape
 
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
+from media.platforms import is_vk_clip
+
 
 HELP = (
     "🎬 Пришли ссылку на видео. Я подберу качество и начну загрузку.\n"
-    "Файлы до 50 МБ скачиваю сразу. Для Instagram и TikTok попробую скачивание и без данных о размере. "
+    "Файлы до 50 МБ скачиваю сразу. Для Instagram, TikTok и VK Клипов попробую скачивание и без данных о размере. "
     "Для крупных файлов и остальных ссылок с неизвестным размером покажу варианты.\n\n"
     "<b>Хочешь выбрать качество или скачать MP3?</b>\n"
     "Напиши <code>all</code> или <code>/all</code> перед ссылкой. Можно также нажать «Выбрать качество» во время загрузки.\n\n"
@@ -55,7 +57,7 @@ def formats(info: dict, limit=LIMIT) -> list[dict]:
     return result
 
 
-def automatic_index(items: list[dict], platform: str | None = None) -> int | None:
+def automatic_index(items: list[dict], platform: str | None = None, url: str = "") -> int | None:
     """Сначала выбираем качество, потом проверяем размер именно этого варианта."""
     candidates = []
     for index, item in enumerate(items):
@@ -67,9 +69,10 @@ def automatic_index(items: list[dict], platform: str | None = None) -> int | Non
 
     _, _, index = max(candidates)
     size = items[index]["size_bytes"]
-    if 0 < size <= AUTO_LIMIT or (size == 0 and platform in AUTO_UNKNOWN_SIZE):
-        return index
-    return None
+    if size == 0:
+        allow_unknown = platform in AUTO_UNKNOWN_SIZE or (platform == "vk" and is_vk_clip(url))
+        return index if allow_unknown else None
+    return index if 0 < size <= AUTO_LIMIT else None
 
 
 def card(info: dict) -> str:
