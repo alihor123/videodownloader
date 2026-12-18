@@ -59,6 +59,17 @@ class StorageTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("&lt;имя&gt; · <code>200</code> · скачиваний 1", report)
         self.assertNotIn("<code>100</code>", report)
 
+    async def test_group_auto_download_is_opt_in_persistent_and_per_chat(self):
+        chat_id = -1001234567890
+        self.assertFalse(await self.storage.auto_download_enabled(chat_id))
+        await self.storage.set_auto_download(chat_id, True)
+        await self.storage.close()
+        await self.storage.open()
+        self.assertTrue(await self.storage.auto_download_enabled(chat_id))
+        self.assertFalse(await self.storage.auto_download_enabled(chat_id - 1))
+        await self.storage.set_auto_download(chat_id, False)
+        self.assertFalse(await self.storage.auto_download_enabled(chat_id))
+
     async def test_concurrent_touches_preserve_admin_role(self):
         await self.storage.touch(self.make_user(200))
         await self.storage.add_admin(200)

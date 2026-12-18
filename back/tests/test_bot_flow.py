@@ -4,6 +4,7 @@ import unittest
 from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
@@ -170,7 +171,9 @@ class TelegramTests(unittest.IsolatedAsyncioTestCase):
         message.delete.assert_not_awaited()
 
     async def test_group_dispatch_and_rate_limit(self):
-        dialogs = Dialogs(settings, AsyncMock())
+        db = AsyncMock()
+        db.auto_download_enabled.return_value = False
+        dialogs = Dialogs(settings, db)
         dialogs.group_commands.max_requests = 1
         dp = Dispatcher()
         register_handlers(dp, dialogs)
@@ -187,24 +190,77 @@ class TelegramTests(unittest.IsolatedAsyncioTestCase):
             )))
 
         async with bot:
-            with patch.object(Message, "reply", new_callable=AsyncMock) as reply, \
+            with patch.object(Message, "answer", new_callable=AsyncMock) as answer, \
                     patch.object(Job, "execute", new_callable=AsyncMock) as execute:
                 await send(1, url)
                 await send(2, f"/dl@otherbot {url}")
                 await send(3, "/users")
                 await send(4, f"/dl {url}", sender_chat=Chat(id=-200, type="group"))
-                reply.assert_not_awaited()
+                answer.assert_not_awaited()
 
                 await send(5, f"/dl {url}")
                 await send(6, f"/dl@trueloaderbot {url}", chat_id=-300, chat_type="supergroup")
                 await send(7, f"/dl@trueloaderbot all {url}", user_id=43, chat_id=-300, chat_type="supergroup")
+                await send(8, f"DL {url}", user_id=44)
+                await send(9, f"all {url}", user_id=45)
+                await send(10, f"/all@trueloaderbot {url}", user_id=46)
+                await send(11, f"dl {url}", chat_id=-300, chat_type="supergroup")
                 await asyncio.gather(*(job.task for job in dialogs.jobs.values()))
 
-                self.assertEqual(set(dialogs.jobs), {(-200, 42), (-300, 43)})
-                self.assertFalse(dialogs.jobs[(-200, 42)].manual)
-                self.assertTrue(dialogs.jobs[(-300, 43)].manual)
-                self.assertEqual(execute.await_count, 2)
-                self.assertEqual(reply.await_count, 2)
+                modes = {key: job.manual for key, job in dialogs.jobs.items()}
+                self.assertEqual(modes, {
+                    (-200, 42): False, (-300, 43): True,
+                    (-200, 44): False, (-200, 45): True, (-200, 46): True,
+                })
+                self.assertEqual(execute.await_count, 5)
+                self.assertEqual(answer.await_count, 5)
+
+    async def test_group_auto_download_can_be_toggled_by_both_admin_roles(self):
+        db = AsyncMock()
+        states = {}
+        db.auto_download_enabled.side_effect = lambda chat_id: states.get(chat_id, False)
+        db.set_auto_download.side_effect = lambda chat_id, enabled: states.update({chat_id: enabled})
+        db.is_admin.side_effect = lambda user_id: user_id == 44
+        dialogs = Dialogs(settings, db)
+        dp = Dispatcher()
+        register_handlers(dp, dialogs)
+        bot = Bot("100:fake")
+        bot._me = BotFullInfo.model_construct(id=100, is_bot=True, first_name="Bot", username="trueloaderbot")
+        url = "https://youtu.be/uMDILUrRK-k"
+
+        async def send(number, text, user_id=42, chat_id=-200):
+            await dp.feed_update(bot, Update(update_id=number, message=Message(
+                message_id=number, date=datetime.now(timezone.utc), text=text,
+                chat=Chat(id=chat_id, type="supergroup"),
+                from_user=User(id=user_id, is_bot=False, first_name="Test"),
+            )))
+
+        def get_member(chat_id, user_id):
+            return SimpleNamespace(status="administrator" if user_id == 43 else "member")
+
+        async with bot:
+            with (patch.object(bot, "get_chat_member", side_effect=get_member) as members,
+                  patch.object(Message, "answer", new_callable=AsyncMock) as answer,
+                  patch.object(Job, "execute", new_callable=AsyncMock) as execute):
+                await send(1, url)
+                answer.assert_not_awaited()
+                await send(2, "/dlon")
+                db.set_auto_download.assert_not_awaited()
+                await send(3, "/dlon@trueloaderbot", user_id=43)
+                await send(4, url)
+                await send(5, url, chat_id=-201)
+                await send(6, "https://example.com/anything")
+                await send(7, "/dloff", user_id=44)
+                await send(8, url, user_id=45)
+                await send(9, "/dlonn", user_id=44)
+
+                await asyncio.gather(*(job.task for job in dialogs.jobs.values()))
+                execute.assert_awaited_once()
+                self.assertEqual(set(dialogs.jobs), {(-200, 42)})
+                self.assertFalse(dialogs.jobs[(-200, 42)].delete_command)
+                self.assertEqual([call.args for call in db.set_auto_download.await_args_list],
+                                 [(-200, True), (-200, False), (-200, True)])
+                self.assertEqual([call.args for call in members.await_args_list], [(-200, 42), (-200, 43)])
 
     async def test_dl_deletes_only_after_card_and_keeps_downloading_if_forbidden(self):
         for chat_type, chat_id in (("private", 42), ("supergroup", -200)):
@@ -217,8 +273,9 @@ class TelegramTests(unittest.IsolatedAsyncioTestCase):
                 chat = Chat(id=chat_id, type=chat_type)
                 now = datetime.now(timezone.utc)
                 user = User(id=42, is_bot=False, first_name="Test")
+                name = "dl" if chat_type == "private" else "/dl@trueloaderbot"
                 command = Message(message_id=7, date=now, chat=chat, from_user=user,
-                                  text="/dl@trueloaderbot https://youtu.be/uMDILUrRK-k")
+                                  text=f"{name} https://youtu.be/uMDILUrRK-k")
                 status = Message(message_id=8, date=now, chat=chat)
                 info = {"platform": "youtube", "formats": [
                     {"kind": "video", "label": "360p", "short_side": 360, "fast": True, "size_bytes": 512},
@@ -248,7 +305,8 @@ class TelegramTests(unittest.IsolatedAsyncioTestCase):
                         job = dialogs.jobs[(chat_id, 42)]
                         await job.task
                         self.assertEqual(calls, ["card", ("delete", 7), "download"])
-                        self.assertEqual(answer.await_count + reply.await_count, 1)
+                        answer.assert_awaited_once()
+                        reply.assert_not_awaited()
                         self.assertIsNone(job.status)
                         cancel.assert_not_awaited()
 
@@ -275,7 +333,7 @@ class TelegramTests(unittest.IsolatedAsyncioTestCase):
         message.chat.id = -100
         message.from_user.id = 42
         message.text = "/dl https://youtu.be/uMDILUrRK-k"
-        status = message.reply.return_value
+        status = message.answer.return_value
         status.chat.type = "group"
         status.chat.id = -100
         status.message_id = 7

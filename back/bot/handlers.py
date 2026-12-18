@@ -11,7 +11,7 @@ from aiogram import Bot, Dispatcher, F
 from aiogram.client.default import DefaultBotProperties
 from aiogram.client.session.aiohttp import AiohttpSession
 from aiogram.client.telegram import TelegramAPIServer
-from aiogram.enums import ChatType
+from aiogram.enums import ChatMemberStatus, ChatType
 from aiogram.exceptions import TelegramAPIError, TelegramBadRequest, TelegramRetryAfter
 from aiogram.filters import Command, CommandObject
 from aiogram.types import (
@@ -21,6 +21,7 @@ from aiogram.types import (
 
 from fastapi import HTTPException
 
+from media.platforms import detect_platform
 from rate_limiter import RateLimiter
 
 from . import ui
@@ -30,6 +31,8 @@ from .storage import Storage
 
 logger = logging.getLogger(__name__)
 LINK = re.compile(r"(?:(all)\s+)?(https?://[^\s]+)", re.IGNORECASE)
+BARE_DOWNLOAD = re.compile(r"\s*(dl|all)\s+((?:all\s+)?https?://\S+)\s*\Z", re.IGNORECASE)
+GROUP_LINK = re.compile(r"\s*https?://\S+\s*\Z", re.IGNORECASE)
 GROUP_CHAT_TYPES = {ChatType.GROUP, ChatType.SUPERGROUP}
 
 
@@ -64,10 +67,7 @@ class Job:
 
     async def edit_status(self, text, markup=None):
         if self.status is None:
-            if self.message.chat.type in GROUP_CHAT_TYPES:
-                self.status = await self.message.reply(text, reply_markup=markup)
-            else:
-                self.status = await self.message.answer(text, reply_markup=markup)
+            self.status = await self.message.answer(text, reply_markup=markup)
         elif self.status.photo:
             await self.status.edit_caption(caption=text, reply_markup=markup)
         else:
@@ -267,6 +267,13 @@ class Dialogs:
         await self.download_link(message, text)
 
     async def command_download(self, message: Message, command: CommandObject):
+        await self.handle_download_command(message, command.command, command.args or "")
+
+    async def bare_download(self, message: Message, bare: re.Match):
+        name, text = bare.groups()
+        await self.handle_download_command(message, name, text)
+
+    async def handle_download_command(self, message: Message, name: str, text: str):
         if not message.from_user or message.from_user.is_bot or message.sender_chat:
             return
         if message.chat.type in GROUP_CHAT_TYPES:
@@ -277,23 +284,64 @@ class Dialogs:
                 return
 
         await self.db.touch(message.from_user)
-        await self.download_link(message, command.args or "", delete_command=True)
+        name = name.lower()
+        if name == "all":
+            text = f"all {text}"
+        await self.download_link(message, text, delete_command=name == "dl")
+
+    async def group_link(self, message: Message):
+        url = message.text.strip()
+        if len(url) > 2048:
+            return
+        try:
+            detect_platform(url)
+        except ValueError:
+            return
+        if await self.db.auto_download_enabled(message.chat.id):
+            await self.handle_download_command(message, "", url)
+
+    async def configure_group_download(self, message: Message, command: CommandObject, bot: Bot):
+        if message.sender_chat:
+            # Анонимный админ отправляет команду от имени самой группы.
+            is_admin = message.sender_chat.id == message.chat.id
+        elif message.from_user and not message.from_user.is_bot:
+            try:
+                self.group_commands.check(message.from_user.id)
+            except HTTPException:
+                return
+            is_admin = await self.db.is_admin(message.from_user.id)
+            if not is_admin:
+                try:
+                    member = await bot.get_chat_member(message.chat.id, message.from_user.id)
+                except TelegramAPIError:
+                    return await message.answer("Не удалось проверить права. Добавь бота в админы группы.")
+                is_admin = member.status in {ChatMemberStatus.ADMINISTRATOR, ChatMemberStatus.CREATOR}
+        else:
+            return
+
+        if not is_admin:
+            return await message.answer("Эта команда доступна админам группы и videoloader.")
+        enabled = command.command.lower() in {"dlon", "dlonn"}
+        await self.db.set_auto_download(message.chat.id, enabled)
+        text = ("Автоскачивание включено. Можно присылать ссылки без команды."
+                if enabled else "Автоскачивание выключено. Для загрузки отправь <code>/dl ссылка</code>.")
+        await message.answer(text)
 
     async def download_link(self, message: Message, text: str, *, delete_command=False):
-        group = message.chat.type in GROUP_CHAT_TYPES
-        respond = message.reply if group else message.answer
         match = LINK.fullmatch(text.strip())
         if not match or len(match[2]) > 2048:
             hint = ("Пришлите команду <code>/dl</code> и одну ссылку на видео."
                     if delete_command else "Пришлите одну ссылку на видео.")
-            return await respond(hint)
+            return await message.answer(hint)
         manual, url = match.groups()
 
         job = self.jobs.get((message.chat.id, message.from_user.id))
         if job and job.busy:
             await job.clear_prompt()
             job.pending = (message, url, bool(manual), delete_command)
-            job.prompt = await respond("Сейчас идёт загрузка. Начать новую?", reply_markup=ui.replace(job.key))
+            job.prompt = await message.answer(
+                "Сейчас идёт загрузка. Начать новую?", reply_markup=ui.replace(job.key),
+            )
             return
         await self.search(message, url, bool(manual), delete_command)
 
@@ -349,9 +397,14 @@ class Dialogs:
 
 
 def register_handlers(dp: Dispatcher, dialogs: Dialogs):
+    chat_filter = F.chat.type.in_(GROUP_CHAT_TYPES | {ChatType.PRIVATE})
+    dp.message.register(dialogs.command_download, chat_filter, Command("dl", "all", ignore_case=True))
+    dp.message.register(dialogs.bare_download, chat_filter, F.text.regexp(BARE_DOWNLOAD).as_("bare"))
+    group_filter = F.chat.type.in_(GROUP_CHAT_TYPES)
     dp.message.register(
-        dialogs.command_download, F.chat.type.in_(GROUP_CHAT_TYPES | {ChatType.PRIVATE}), Command("dl"),
+        dialogs.configure_group_download, group_filter, Command("dlon", "dlonn", "dloff", ignore_case=True),
     )
+    dp.message.register(dialogs.group_link, group_filter, F.text.regexp(GROUP_LINK))
     dp.message.register(dialogs.message, F.chat.type == ChatType.PRIVATE)
     dp.callback_query.register(
         dialogs.callback, F.message.chat.type.in_(GROUP_CHAT_TYPES | {ChatType.PRIVATE}), F.data,

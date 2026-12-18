@@ -43,6 +43,13 @@ class BotUser(Base):
     last_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
+class ChatSettings(Base):
+    __tablename__ = "chat_settings"
+
+    chat_id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=False)
+    auto_download: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+
+
 class DownloadRequest(Base):
     __tablename__ = "download_requests"
 
@@ -140,6 +147,19 @@ class Storage:
                     "is_bot": statement.excluded.is_bot,
                     "last_seen_at": statement.excluded.last_seen_at,
                 },
+            ))
+            await session.commit()
+
+    async def auto_download_enabled(self, chat_id: int) -> bool:
+        async with self._session() as session:
+            return bool(await session.scalar(select(ChatSettings.auto_download).where(ChatSettings.chat_id == chat_id)))
+
+    async def set_auto_download(self, chat_id: int, enabled: bool) -> None:
+        async with self._session() as session:
+            statement = insert(ChatSettings).values(chat_id=chat_id, auto_download=enabled)
+            await session.execute(statement.on_conflict_do_update(
+                index_elements=[ChatSettings.chat_id],
+                set_={"auto_download": statement.excluded.auto_download},
             ))
             await session.commit()
 
