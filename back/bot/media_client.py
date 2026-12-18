@@ -17,6 +17,11 @@ class MediaError(Exception):
     """Сообщение, которое можно показать пользователю."""
 
 
+class FileTooLarge(MediaError):
+    def __init__(self):
+        super().__init__(ui.TOO_LARGE)
+
+
 def check(response):
     if response.is_success:
         return
@@ -90,12 +95,12 @@ class MediaClient:
                 check(response)
             total = int(response.headers.get("Content-Length", 0))
             if total > self.limit:
-                raise MediaError(ui.TOO_LARGE)
+                raise FileTooLarge()
             async with aiofiles.open(path, "wb") as file:
                 async for chunk in response.aiter_bytes(256 * 1024):
                     self.size += len(chunk)
                     if self.size > self.limit:
-                        raise MediaError(ui.TOO_LARGE)
+                        raise FileTooLarge()
                     if self.size % (8 * 1024 * 1024) < len(chunk):
                         if shutil.disk_usage(path.parent).free < 512 * 1024 * 1024:
                             raise MediaError("На сервере мало места. Попробуй позже.")

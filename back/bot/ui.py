@@ -6,17 +6,20 @@ from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 
 HELP = (
-    "ℹ️ <b>Как скачать видео</b>\n\n"
-    "1. Пришли ссылку на опубликованное видео.\n"
-    "2. Нажми на нужное качество или MP3. Загрузка начнётся сразу.\n\n"
-    "Поддерживаются YouTube, Rutube, VK Видео, X / Twitter, TikTok и Instagram.\n"
-    "Доступные варианты зависят от источника."
+    "🎬 Пришли ссылку на видео. Я подберу качество и начну загрузку.\n"
+    "Если файл больше 100 МБ или размер неизвестен, покажу варианты.\n\n"
+    "<b>Хочешь выбрать качество или скачать MP3?</b>\n"
+    "Напиши <code>all</code> перед ссылкой или нажми «Выбрать качество» во время загрузки.\n\n"
+    "<code>all https://youtu.be/...</code>\n\n"
+    "<b>Поддерживаемые сервисы</b>\n"
+    "YouTube, Rutube, VK Видео, X / Twitter, TikTok и Instagram."
 )
 WELCOME = "👋 <b>Привет! Это videoloader</b>\n\n" + HELP
 TOO_LARGE = "Блин, извини! Видео слишком большое. Telegram не позволяет отправить его целиком."
 CAPTION = "Скачано с помощью @trueloaderbot"
 LIMIT = 2000 * 1024 * 1024
 CLOUD_LIMIT = 50 * 1024 * 1024
+AUTO_LIMIT = 100 * 1024 * 1024
 
 
 def error(text: str) -> str:
@@ -41,6 +44,21 @@ def formats(info: dict, limit=LIMIT) -> list[dict]:
     return result
 
 
+def automatic_index(items: list[dict]) -> int | None:
+    """Сначала выбираем качество, потом проверяем размер именно этого варианта."""
+    videos = {
+        (item.get("fast", False), item["label"]): index
+        for index, item in enumerate(items) if item["kind"] == "video"
+    }
+    for fast in (True, False):
+        for label in ("720p", "480p", "360p"):
+            index = videos.get((fast, label))
+            if index is not None:
+                size = items[index]["size_bytes"]
+                return index if 0 < size <= AUTO_LIMIT else None
+    return None
+
+
 def card(info: dict) -> str:
     """Формирует HTML-подпись карточки в пределах лимита Telegram."""
     title = escape(str(info.get("title") or "Видео")[:80], quote=True)
@@ -56,30 +74,35 @@ def card(info: dict) -> str:
     return "\n".join(details)
 
 
+def format_label(item: dict) -> str:
+    label = item.get("label") or "Качество"
+    if item["kind"] == "audio":
+        label = label.replace("Audio", "MP3")
+    if item.get("size"):
+        size = item["size"].replace(" GB", " ГБ").replace(" MB", " МБ")
+        size = size.replace(" KB", " КБ").replace(" B", " Б")
+        label = f"{label} ({size})"
+    if item.get("fast"):
+        label += " │ Fast"
+    return label
+
+
 def choices(items: list[dict], key: str) -> InlineKeyboardMarkup:
     """Каждая кнопка запускает скачивание указанного формата."""
     rows = []
     for index, item in enumerate(items):
-        label = str(item.get("label") or "Качество")
-        if item["kind"] == "audio":
-            label = label.replace("Audio", "MP3")
-        size = item.get("size")
-        if size:
-            size = str(size).replace(" GB", " ГБ").replace(" MB", " МБ")
-            size = size.replace(" KB", " КБ").replace(" B", " Б")
-            label = f"{label} ({size})"
-        if item.get("fast"):
-            label = f"{label} │ Fast"
         rows.append([InlineKeyboardButton(
-            text=label, callback_data=f"pick:{key}:{index}",
+            text=format_label(item), callback_data=f"pick:{key}:{index}",
         )])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
-def cancel(key: str) -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup(inline_keyboard=[[
-        InlineKeyboardButton(text="Отмена", callback_data=f"cancel:{key}", style="danger"),
-    ]])
+def cancel(key: str, allow_choice=False) -> InlineKeyboardMarkup:
+    rows = []
+    if allow_choice:
+        rows.append([InlineKeyboardButton(text="Выбрать качество", callback_data=f"choose:{key}")])
+    rows.append([InlineKeyboardButton(text="Отмена", callback_data=f"cancel:{key}", style="danger")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
 def replace(key: str) -> InlineKeyboardMarkup:

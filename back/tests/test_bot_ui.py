@@ -16,6 +16,28 @@ class BotUiTests(unittest.TestCase):
         self.assertEqual([item["label"] for item in result], ["720p", "Audio High"])
         self.assertEqual([item["size_bytes"] for item in result], [ui.LIMIT, 0])
 
+    def test_automatic_priority_uses_visible_quality(self):
+        priority = [
+            ("720p", True), ("480p", True), ("360p", True),
+            ("720p", False), ("480p", False), ("360p", False),
+        ]
+        items = [{"kind": "video", "label": label, "fast": fast, "height": 1280, "size_bytes": 100}
+                 for label, fast in reversed(priority)]
+        while items:
+            self.assertEqual(ui.automatic_index(items), len(items) - 1)
+            items.pop()
+
+    def test_manual_choice_when_preferred_size_is_large_or_unknown(self):
+        video = {"kind": "video", "label": "720p", "size_bytes": ui.AUTO_LIMIT}
+        smaller = {"kind": "video", "label": "360p", "size_bytes": 100}
+        self.assertEqual(ui.automatic_index([video, smaller]), 0)
+        for size in (0, ui.AUTO_LIMIT + 1):
+            self.assertIsNone(ui.automatic_index([dict(video, size_bytes=size), smaller]))
+        self.assertIsNone(ui.automatic_index([
+            dict(video, label="1080p", fast=True), dict(video, label="240p"),
+            dict(video, kind="audio"),
+        ]))
+
     def test_cloud_limit(self):
         item = {"kind": "video", "size_bytes": ui.CLOUD_LIMIT + 1}
         self.assertEqual(ui.formats({"formats": [item]}, ui.CLOUD_LIMIT), [])

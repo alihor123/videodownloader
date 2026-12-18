@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import re
 import time
 from contextlib import suppress
 from dataclasses import dataclass, field
@@ -17,11 +18,12 @@ from aiogram.types import (
 )
 
 from . import ui
-from .media_client import MediaClient, MediaError
+from .media_client import FileTooLarge, MediaClient, MediaError
 from .storage import Storage
 
 
 logger = logging.getLogger(__name__)
+LINK = re.compile(r"(?:(all)\s+)?(https?://[^\s]+)", re.IGNORECASE)
 
 
 async def remove(message):
@@ -34,12 +36,13 @@ async def remove(message):
 class Job:
     message: Message
     url: str
+    manual: bool = False
     key: str = field(default_factory=lambda: uuid4().hex[:16])
     task: asyncio.Task | None = None
     info: dict = field(default_factory=dict)
     items: list = field(default_factory=list)
     selected: int | None = None
-    pending: Message | None = None
+    pending: tuple[Message, str, bool] | None = None
     prompt: Message | None = None
     status: Message | None = None
     next_edit: float = 0
@@ -59,13 +62,17 @@ class Job:
         else:
             await self.status.edit_text(text, reply_markup=markup)
 
+    def progress_text(self, text):
+        item = self.items[self.selected]
+        return f"{ui.card(self.info)}\n\n<b>{escape(ui.format_label(item))}</b>\n⏳ {escape(text)}"
+
     async def report(self, text):
         now = time.monotonic()
         if now < self.next_edit or self.last_text == text:
             return
         self.next_edit = now + 3
         try:
-            await self.edit_status(f"⏳ {escape(text)}", ui.cancel(self.key))
+            await self.edit_status(self.progress_text(text), ui.cancel(self.key, not self.manual))
             self.last_text = text
         except TelegramRetryAfter as error:
             self.next_edit = now + error.retry_after
@@ -84,9 +91,12 @@ class Job:
         await self.clear_prompt()
 
     async def show_choices(self):
-        markup = ui.choices(self.items, self.key)
-        caption = ui.card(self.info)
-        if self.info.get("thumbnail"):
+        self.manual = True
+        self.selected = None
+        await self.show_card(ui.card(self.info), ui.choices(self.items, self.key))
+
+    async def show_card(self, caption, markup):
+        if not self.status.photo and self.info.get("thumbnail"):
             try:
                 self.status = await self.status.edit_media(
                     media=InputMediaPhoto(media=self.info["thumbnail"], caption=caption),
@@ -117,6 +127,8 @@ class Job:
         record = await db.begin(self.message.from_user.id, self.info["platform"], item)
         result = "failed"
         try:
+            if not self.manual:
+                client.limit = min(client.limit, ui.AUTO_LIMIT)
             await client.prepare(self.url, item, self.report)
             path = settings.telegram_data_dir / f"{client.task_id}.mp4"
             try:
@@ -125,11 +137,15 @@ class Job:
                 else:
                     await client.save(path, self.report)
                 if client.size > client.limit:
-                    raise MediaError(ui.TOO_LARGE)
+                    raise FileTooLarge()
                 await self.deliver(path, item, settings.telegram_cloud_mode)
                 result = "sent"
             finally:
                 path.unlink(missing_ok=True)
+        except FileTooLarge:
+            if not self.manual:
+                result = "cancelled"
+            raise
         except asyncio.CancelledError:
             result = "cancelled"
             raise
@@ -148,14 +164,21 @@ class Job:
                         self.items = ui.formats(self.info, client.limit)
                         if not self.items:
                             raise MediaError(ui.TOO_LARGE if self.info.get("formats") else "Нет доступных форматов.")
-                        await self.show_choices()
-                    else:
-                        await self.download(client, db, settings)
-                        self.status = None
+                        if not self.manual:
+                            self.selected = ui.automatic_index(self.items)
+                        if self.selected is None:
+                            await self.show_choices()
+                            return
+                        await self.show_card(self.progress_text("Готовим файл…"), ui.cancel(self.key, True))
+                    await self.download(client, db, settings)
+                    self.status = None
                 except (Exception, asyncio.CancelledError):
                     await client.cancel()
                     raise
         except Exception as error:
+            if isinstance(error, FileTooLarge) and not self.manual:
+                await self.show_choices()
+                return
             if isinstance(error, MediaError):
                 reason = str(error)
             else:
@@ -167,8 +190,10 @@ class Job:
             self.sending = False
 
     async def start(self, settings, db):
-        text = "🔎 Получаем информацию…" if self.selected is None else "⏳ Готовим файл…"
-        await self.edit_status(text, ui.cancel(self.key))
+        text = "🔎 Получаем информацию…"
+        if self.selected is not None:
+            text = self.progress_text("Готовим файл…")
+        await self.edit_status(text, ui.cancel(self.key, not self.manual and self.selected is not None))
         self.task = asyncio.create_task(self.execute(settings, db))
         self.task.add_done_callback(self.on_done)
 
@@ -188,7 +213,7 @@ class Dialogs:
             if not job.busy and time.monotonic() - job.touched > 3600:
                 self.jobs.pop(user_id)
 
-    async def search(self, message):
+    async def search(self, message, url, manual):
         self.expire()
         user_id = message.from_user.id
         old = self.jobs.get(user_id)
@@ -197,7 +222,7 @@ class Dialogs:
             if old.status:
                 with suppress(TelegramAPIError):
                     await old.edit_status("Открыта новая ссылка.")
-        job = Job(message, message.text.strip())
+        job = Job(message, url, manual=manual)
         self.jobs[user_id] = job
         await job.start(self.settings, self.db)
 
@@ -217,16 +242,18 @@ class Dialogs:
                 return await message.answer("Укажи Telegram ID. Пример: <code>/add_admin 123456789</code>")
             added = await self.db.add_admin(int(argument))
             return await message.answer("✅ Права выданы." if added else "Пользователь уже админ или ещё не запускал бота.")
-        if not text.startswith(("https://", "http://")) or len(text) > 2048:
-            return await message.answer(ui.error("Пришли одну ссылку на видео."))
+        match = LINK.fullmatch(text)
+        if not match or len(match[2]) > 2048:
+            return await message.answer("Пришлите одну ссылку на видео.")
+        manual, url = match.groups()
 
         job = self.jobs.get(user_id)
         if job and job.busy:
             await job.clear_prompt()
-            job.pending = message
+            job.pending = (message, url, bool(manual))
             job.prompt = await message.answer("Сейчас идёт загрузка. Начать новую?", reply_markup=ui.replace(job.key))
             return
-        await self.search(message)
+        await self.search(message, url, bool(manual))
 
     async def callback(self, query: CallbackQuery):
         await self.db.touch(query.from_user)
@@ -249,11 +276,18 @@ class Dialogs:
         if job.sending and not prompt:
             return await query.answer("Файл уже отправляется.")
         await query.answer()
+        # За время ответа на нажатие могла начаться отправка файла.
+        if not prompt and (job.sending or job.status is None):
+            return
         if prompt:
             if action == "replace" and job.pending:
-                await self.search(job.pending)
+                await self.search(*job.pending)
             else:
                 await job.clear_prompt()
+        elif action == "choose" and not job.manual and job.items:
+            await job.stop()
+            job.key = uuid4().hex[:16]
+            await job.show_choices()
         elif action == "cancel":
             await job.stop()
             await job.edit_status("Загрузка отменена.")
@@ -263,7 +297,6 @@ class Dialogs:
                 job.selected = int(index)
                 await job.start(self.settings, self.db)
             elif action == "reset" and job.items:
-                job.selected = None
                 await job.show_choices()
             elif action == "retry":
                 await job.start(self.settings, self.db)

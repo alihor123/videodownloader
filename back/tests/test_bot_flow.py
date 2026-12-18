@@ -1,3 +1,4 @@
+import asyncio
 import tempfile
 import unittest
 from pathlib import Path
@@ -100,6 +101,66 @@ class TelegramTests(unittest.IsolatedAsyncioTestCase):
         status.edit_caption.assert_awaited_once()
         status.delete.assert_not_awaited()
         message.answer.assert_not_awaited()
+
+    async def test_automatic_download_can_switch_to_manual_without_second_lookup(self):
+        dialogs = Dialogs(settings, AsyncMock())
+        message = AsyncMock()
+        message.from_user.id = 42
+        message.text = "https://youtu.be/uMDILUrRK-k"
+        status = message.answer.return_value
+        status.photo = None
+        status.message_id = 123
+        started = asyncio.Event()
+        info = {"platform": "youtube", "formats": [
+            {"kind": "video", "label": "720p", "size_bytes": 1024},
+            {"kind": "video", "label": "360p", "fast": True, "size_bytes": 512},
+        ]}
+
+        async def preparing(url, item, report):
+            await report("Скачиваем видео · 25%")
+            started.set()
+            await asyncio.Event().wait()
+
+        with patch.object(MediaClient, "info", return_value=info) as lookup, \
+                patch.object(MediaClient, "prepare", side_effect=preparing), \
+                patch.object(MediaClient, "cancel") as cancel:
+            await dialogs.message(message)
+            job = dialogs.jobs[42]
+            await asyncio.wait_for(started.wait(), timeout=3)
+            self.assertEqual(job.selected, 1)
+            buttons = status.edit_text.await_args.kwargs["reply_markup"].inline_keyboard
+            self.assertEqual([row[0].text for row in buttons], ["Выбрать качество", "Отмена"])
+            query = AsyncMock()
+            query.message = status
+            query.from_user.id = 42
+            query.data = buttons[0][0].callback_data
+            await dialogs.callback(query)
+            cancel.assert_awaited_once()
+            lookup.assert_awaited_once()
+            self.assertTrue(job.manual)
+            self.assertIsNone(job.selected)
+            self.assertEqual(len(status.edit_text.await_args.kwargs["reply_markup"].inline_keyboard), 2)
+            status.delete.assert_not_awaited()
+            dialogs.db.finish.assert_awaited_once()
+            self.assertEqual(dialogs.db.finish.await_args.args[1], "cancelled")
+
+    async def test_all_prefix_and_plain_text(self):
+        dialogs = Dialogs(settings, AsyncMock())
+        message = AsyncMock()
+        message.from_user.id = 42
+        url = "https://youtu.be/uMDILUrRK-k"
+        info = {"formats": [{"kind": "video", "label": "720p", "size_bytes": 1024}]}
+        with patch.object(MediaClient, "info", return_value=info) as lookup, \
+                patch.object(Job, "download") as download:
+            for prefix in ("all ", "All  ", "ALL\n"):
+                message.text = prefix + url
+                await dialogs.message(message)
+                await dialogs.jobs[42].task
+                lookup.assert_awaited_with(url)
+                download.assert_not_awaited()
+        for message.text in ("Привет", "all", url + " " + url):
+            await dialogs.message(message)
+            message.answer.assert_awaited_with("Пришлите одну ссылку на видео.")
 
     async def test_oversize_stream(self):
         def respond(request):
