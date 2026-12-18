@@ -1,12 +1,15 @@
 import asyncio
+import sqlite3
 import tempfile
 import unittest
+from contextlib import closing
+from datetime import timedelta
 from pathlib import Path
 
 from aiogram.types import User
-from sqlalchemy import select
+from sqlalchemy import select, update
 
-from bot.storage import BotUser, DownloadRequest, Storage
+from bot.storage import BotUser, DownloadRequest, Storage, activity_windows
 
 
 class StorageTests(unittest.IsolatedAsyncioTestCase):
@@ -58,6 +61,79 @@ class StorageTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Активные за 7 дней: <b>1</b>", report)
         self.assertIn("&lt;имя&gt; · <code>200</code> · скачиваний 1", report)
         self.assertNotIn("<code>100</code>", report)
+
+    async def test_users_report_counts_only_successful_downloads_by_person_and_group(self):
+        for user_id in (200, 201):
+            await self.storage.touch(self.make_user(user_id))
+        group_id = -1001234567890
+        other_group_id = group_id - 1
+        await self.storage.remember_group(group_id, "<Группа>")
+        await self.storage.remember_group(other_group_id, "Вторая")
+        today, week = activity_windows()
+
+        async def record(user_id, group_id, status, finished_at=None):
+            request_id = await self.storage.begin(user_id, "youtube", {}, group_id=group_id)
+            await self.storage.finish(request_id, status, None, "file", 100)
+            if finished_at is not None:
+                async with self.storage._session() as session:
+                    await session.execute(update(DownloadRequest).where(DownloadRequest.id == request_id)
+                                          .values(finished_at=finished_at))
+                    await session.commit()
+
+        await record(200, None, "sent")
+        await record(200, group_id, "sent")
+        await record(201, group_id, "sent", today - timedelta(seconds=1))
+        await record(201, other_group_id, "sent", week - timedelta(days=1))
+        await record(200, group_id, "failed")
+        await record(201, group_id, "cancelled")
+
+        report = await self.storage.users()
+        self.assertIn("Всего <b>4</b> · Сегодня <b>2</b> · За 7 дней <b>3</b>", report)
+        self.assertIn("Скачивали сегодня <b>1</b> · За 7 дней <b>2</b>", report)
+        self.assertIn("Всего групп <b>2</b> · Скачиваний <b>3</b>", report)
+        self.assertIn("Скачивали сегодня <b>1</b> · За 7 дней <b>1</b>", report)
+        self.assertIn(f"&lt;Группа&gt; · <code>{group_id}</code> · скачиваний 2", report)
+        self.assertIn(f"Вторая · <code>{other_group_id}</code> · скачиваний 1", report)
+        self.assertIn("<code>200</code> · скачиваний 2", report)
+        self.assertIn("<code>201</code> · скачиваний 2", report)
+
+    async def test_open_adds_group_to_an_existing_download_database(self):
+        path = Path(self.temp_dir.name) / "legacy.sqlite3"
+        with closing(sqlite3.connect(path)) as old:
+            old.executescript("""
+                CREATE TABLE download_requests (
+                    id INTEGER PRIMARY KEY,
+                    user_id INTEGER NOT NULL,
+                    platform VARCHAR(64) NOT NULL,
+                    height INTEGER,
+                    kind VARCHAR(32),
+                    label VARCHAR(255),
+                    fast BOOLEAN NOT NULL,
+                    status VARCHAR(32) NOT NULL,
+                    task_id VARCHAR(128),
+                    mode VARCHAR(32),
+                    size INTEGER NOT NULL,
+                    created_at DATETIME NOT NULL,
+                    finished_at DATETIME
+                );
+                INSERT INTO download_requests
+                    (id, user_id, platform, fast, status, size, created_at, finished_at)
+                VALUES (1, 100, 'youtube', 0, 'sent', 10, '2025-01-01', '2025-01-01');
+            """)
+
+        storage = Storage(path, owner_id=100)
+        try:
+            await storage.open()
+            await storage.remember_group(-100, "Группа")
+            new_id = await storage.begin(100, "youtube", {}, group_id=-100)
+            async with storage._session() as session:
+                old_request = await session.get(DownloadRequest, 1)
+                new_request = await session.get(DownloadRequest, new_id)
+            self.assertEqual(old_request.status, "sent")
+            self.assertIsNone(old_request.group_id)
+            self.assertEqual(new_request.group_id, -100)
+        finally:
+            await storage.close()
 
     async def test_group_auto_download_is_opt_in_persistent_and_per_chat(self):
         chat_id = -1001234567890

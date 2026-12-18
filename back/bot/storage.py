@@ -3,7 +3,8 @@ from html import escape
 from pathlib import Path
 
 from aiogram.types import User
-from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String, func, select, update
+from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String, and_, func, inspect, select, update
+from sqlalchemy.engine import Connection
 from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
@@ -63,6 +64,7 @@ class DownloadRequest(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), nullable=False)
+    group_id: Mapped[int | None] = mapped_column(ForeignKey("bot_groups.chat_id"))
     platform: Mapped[str] = mapped_column(String(64), nullable=False)
     height: Mapped[int | None] = mapped_column(Integer)
     kind: Mapped[str | None] = mapped_column(String(32))
@@ -74,6 +76,14 @@ class DownloadRequest(Base):
     size: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+def create_bot_schema(connection: Connection) -> None:
+    Base.metadata.create_all(connection)
+    columns = inspect(connection).get_columns("download_requests")
+    if not any(column["name"] == "group_id" for column in columns):
+        # У старых скачиваний нет привязки к группе.
+        connection.exec_driver_sql("ALTER TABLE download_requests ADD COLUMN group_id INTEGER REFERENCES bot_groups(chat_id)")
 
 
 class Storage:
@@ -89,7 +99,7 @@ class Storage:
         self._sessions = async_sessionmaker(self._engine, expire_on_commit=False)
 
         async with self._engine.begin() as connection:
-            await connection.run_sync(Base.metadata.create_all)
+            await connection.run_sync(create_bot_schema)
 
         async with self._sessions() as session:
             for role_id, name in ((1, "admin"), (2, "user")):
@@ -212,11 +222,12 @@ class Storage:
             await session.commit()
             return True
 
-    async def begin(self, user_id: int, platform: str, item: dict) -> int:
+    async def begin(self, user_id: int, platform: str, item: dict, *, group_id: int | None = None) -> int:
         now = datetime.now(timezone.utc)
         async with self._session() as session:
             request = DownloadRequest(
                 user_id=user_id,
+                group_id=group_id,
                 platform=platform,
                 height=item.get("height"),
                 kind=item.get("kind"),
@@ -256,10 +267,28 @@ class Storage:
         week = await session.scalar(select(func.count()).select_from(BotUser).where(BotUser.last_seen_at >= week_start))
         return f"Пользователи: <b>{total}</b>\nАктивные сегодня: <b>{today}</b>\nАктивные за 7 дней: <b>{week}</b>"
 
+    async def _download_counts(self, session: AsyncSession, today_start: datetime, week_start: datetime):
+        download = DownloadRequest
+        today = download.finished_at >= today_start
+        week = download.finished_at >= week_start
+        counts = select(
+            func.count().label("total"),
+            func.count().filter(today).label("today"),
+            func.count().filter(week).label("week"),
+            func.count(download.user_id.distinct()).filter(today).label("users_today"),
+            func.count(download.user_id.distinct()).filter(week).label("users_week"),
+            func.count(download.group_id).label("in_groups"),
+            func.count(download.group_id.distinct()).filter(today).label("groups_today"),
+            func.count(download.group_id.distinct()).filter(week).label("groups_week"),
+            select(func.count()).select_from(BotGroup).scalar_subquery().label("groups"),
+        ).where(download.status == "sent")
+        return (await session.execute(counts)).one()
+
     async def users(self) -> str:
         today_start, week_start = activity_windows()
         async with self._session() as session:
             summary = await self._user_counts(session, today_start, week_start)
+            totals = await self._download_counts(session, today_start, week_start)
             recent = (await session.scalars(
                 select(BotUser).where(BotUser.last_seen_at.is_not(None))
                 .order_by(BotUser.last_seen_at.desc(), BotUser.id).limit(10)
@@ -271,25 +300,53 @@ class Storage:
                 ).group_by(DownloadRequest.user_id)
             )).all())
 
-        lines = [f"<b>Активность пользователей</b>\n{summary}", "", "<b>Последние активные</b>"]
+            group_downloads = func.count(DownloadRequest.id)
+            groups = (await session.execute(
+                select(BotGroup.chat_id, BotGroup.title, group_downloads)
+                .outerjoin(DownloadRequest, and_(
+                    DownloadRequest.group_id == BotGroup.chat_id, DownloadRequest.status == "sent",
+                ))
+                .group_by(BotGroup.chat_id, BotGroup.title)
+                .order_by(group_downloads.desc(), BotGroup.title, BotGroup.chat_id)
+                .limit(10)
+            )).all()
+
+        lines = [
+            "<b>Успешные скачивания</b>",
+            f"Всего <b>{totals.total}</b> · Сегодня <b>{totals.today}</b> · За 7 дней <b>{totals.week}</b>",
+            "", f"<b>Пользователи</b>\n{summary}",
+            f"Скачивали сегодня <b>{totals.users_today}</b> · За 7 дней <b>{totals.users_week}</b>",
+            "", "<b>Последние активные пользователи</b>",
+        ]
         if not recent:
             lines.append("Пока здесь никого нет.")
         for user in recent:
             name = escape(" ".join(filter(None, (user.first_name, user.last_name)))[:60])
             tag = f" (@{escape(user.username[:32])})" if user.username else ""
             lines.append(f"{name}{tag} · <code>{user.id}</code> · скачиваний {counts.get(user.id, 0)}")
+
+        lines.extend((
+            "", "<b>Группы</b>",
+            f"Всего групп <b>{totals.groups}</b> · Скачиваний <b>{totals.in_groups}</b>",
+            f"Скачивали сегодня <b>{totals.groups_today}</b> · За 7 дней <b>{totals.groups_week}</b>",
+        ))
+        if groups:
+            lines.append("<b>Топ групп по скачиваниям</b>")
+            for chat_id, title, count in groups:
+                lines.append(f"{escape(title[:60])} · <code>{chat_id}</code> · скачиваний {count}")
         return "\n".join(lines)
 
     async def stats(self) -> str:
         today_start, week_start = activity_windows()
         async with self._session() as session:
             summary = await self._user_counts(session, today_start, week_start)
-            sent = await session.scalar(select(func.count()).select_from(DownloadRequest).where(DownloadRequest.status == "sent")) or 0
+            totals = await self._download_counts(session, today_start, week_start)
             failed = await session.scalar(select(func.count()).select_from(DownloadRequest).where(DownloadRequest.status == "failed")) or 0
 
         return (
             f"<b>Статистика бота</b>\n{summary}\n"
-            f"Скачивания: <b>{sent}</b>\n"
+            f"Скачивания: <b>{totals.total}</b>\n"
+            f"Группы <b>{totals.groups}</b> · Скачиваний в группах <b>{totals.in_groups}</b>\n"
             f"Ошибки: <b>{failed}</b>\n"
             f"<i>Время: {escape(datetime.now(EKATERINBURG).strftime('%d.%m.%Y %H:%M'))}, Екатеринбург</i>"
         )

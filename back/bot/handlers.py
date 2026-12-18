@@ -136,7 +136,9 @@ class Job:
 
     async def download(self, client, db, settings):
         item = self.items[self.selected]
-        record = await db.begin(self.message.from_user.id, self.info["platform"], item)
+        chat = self.message.chat
+        group_id = chat.id if chat.type in GROUP_CHAT_TYPES else None
+        record = await db.begin(self.message.from_user.id, self.info["platform"], item, group_id=group_id)
         result = "failed"
         try:
             await client.prepare(self.url, item, self.report)
@@ -149,8 +151,7 @@ class Job:
                 if client.size > client.limit:
                     raise FileTooLarge()
                 caption = ui.CAPTION
-                chat = self.message.chat
-                if chat.type in GROUP_CHAT_TYPES and await db.group_hides_caption(chat.id):
+                if group_id is not None and await db.group_hides_caption(group_id):
                     caption = None
                 await self.deliver(path, item, settings.telegram_cloud_mode, caption)
                 result = "sent"

@@ -56,6 +56,7 @@ class TelegramTests(unittest.IsolatedAsyncioTestCase):
                 message = AsyncMock()
                 message.from_user.id = 42
                 message.chat.type = "supergroup" if hidden else "private"
+                message.chat.id = -100 if hidden else 42
                 item = {"kind": kind, "ext": "mp3" if kind == "audio" else "mp4", "height": 128, "fast": mode == "fast"}
                 job = Job(message, "https://youtu.be/uMDILUrRK-k", selected=0, items=[item])
                 job.status = AsyncMock()
@@ -85,6 +86,7 @@ class TelegramTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(media.caption, None if hidden else "Скачано с помощью @trueloaderbot")
                 message.answer_video.assert_not_awaited()
                 message.answer_audio.assert_not_awaited()
+                db.begin.assert_awaited_once_with(42, "youtube", item, group_id=-100 if hidden else None)
                 db.finish.assert_awaited_once_with(1, "sent", client.task_id, mode, 5)
                 self.assertEqual(list(Path(folder).iterdir()), [])
 
