@@ -16,7 +16,7 @@ from aiogram.exceptions import TelegramAPIError, TelegramBadRequest, TelegramRet
 from aiogram.filters import Command, CommandObject
 from aiogram.types import (
     BotCommand, BotCommandScopeAllGroupChats, CallbackQuery, FSInputFile,
-    InputMediaAudio, InputMediaDocument, InputMediaPhoto, InputMediaVideo, Message,
+    InputMediaAudio, InputMediaDocument, InputMediaPhoto, InputMediaVideo, LinkPreviewOptions, Message,
 )
 
 from fastapi import HTTPException
@@ -251,7 +251,8 @@ class Dialogs:
         command, _, argument = text.partition(" ")
         command = command.split("@")[0]
         if command in {"/start", "/help"}:
-            return await message.answer(ui.HELP if command == "/help" else ui.WELCOME)
+            text = ui.HELP if command == "/help" else ui.WELCOME
+            return await message.answer(text, link_preview_options=LinkPreviewOptions(is_disabled=True))
         if command in {"/stats", "/users", "/groups"}:
             if not await self.db.is_admin(user_id):
                 return await message.answer(ui.error("Эта команда доступна админам бота."))
@@ -378,7 +379,7 @@ class Dialogs:
             text = ui.HELP if action == "help" else ui.WELCOME
             if query.message.html_text != text or query.message.reply_markup:
                 with suppress(TelegramBadRequest):
-                    await query.message.edit_text(text)
+                    await query.message.edit_text(text, link_preview_options=LinkPreviewOptions(is_disabled=True))
             return
 
         key, _, index = data.partition(":")
