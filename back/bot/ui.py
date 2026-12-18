@@ -50,17 +50,17 @@ def formats(info: dict, limit=LIMIT) -> list[dict]:
 
 def automatic_index(items: list[dict]) -> int | None:
     """Сначала выбираем качество, потом проверяем размер именно этого варианта."""
-    videos = {
-        (item.get("fast", False), item["label"]): index
-        for index, item in enumerate(items) if item["kind"] == "video"
-    }
-    for fast in (True, False):
-        for label in ("720p", "480p", "360p"):
-            index = videos.get((fast, label))
-            if index is not None:
-                size = items[index]["size_bytes"]
-                return index if 0 < size <= AUTO_LIMIT else None
-    return None
+    candidates = []
+    for index, item in enumerate(items):
+        resolution = item.get("short_side") or 0
+        if item["kind"] == "video" and 360 <= resolution <= 720:
+            candidates.append((bool(item.get("fast")), resolution, index))
+    if not candidates:
+        return None
+
+    _, _, index = max(candidates)
+    size = items[index]["size_bytes"]
+    return index if 0 < size <= AUTO_LIMIT else None
 
 
 def card(info: dict) -> str:

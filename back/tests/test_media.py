@@ -109,8 +109,9 @@ class PlatformsTest(unittest.TestCase):
              "ext": "mp4", "filesize": 2048, "format_id": "bytevc1_720p_626782-0"},
             {"width": 1080, "height": 1920, "vcodec": "h264", "acodec": "aac",
              "ext": "mp4", "filesize": 4096, "format_id": "bytevc1_1080p_1453265-0"},
-        ]})
+        ]}, include_sizes=True)
         self.assertEqual([item["height"] for item in formats], [1024, 1280, 1920])
+        self.assertEqual([item["short_side"] for item in formats], [576, 720, 1080])
         self.assertEqual([item["label"] for item in formats], ["540p", "720p", "1080p"])
 
     def test_portrait_formats_do_not_round_540p_to_a_second_720p(self):

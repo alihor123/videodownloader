@@ -117,8 +117,8 @@ class TelegramTests(unittest.IsolatedAsyncioTestCase):
         status.message_id = 123
         started = asyncio.Event()
         info = {"platform": "youtube", "formats": [
-            {"kind": "video", "label": "720p", "size_bytes": 1024},
-            {"kind": "video", "label": "360p", "fast": True, "size_bytes": 512},
+            {"kind": "video", "label": "720p", "short_side": 720, "size_bytes": 1024},
+            {"kind": "video", "label": "360p", "short_side": 360, "fast": True, "size_bytes": 512},
         ]}
 
         async def preparing(url, item, report):
@@ -155,7 +155,7 @@ class TelegramTests(unittest.IsolatedAsyncioTestCase):
         message = AsyncMock()
         message.from_user.id = 42
         url = "https://youtu.be/uMDILUrRK-k"
-        info = {"formats": [{"kind": "video", "label": "720p", "size_bytes": 1024}]}
+        info = {"formats": [{"kind": "video", "label": "720p", "short_side": 720, "size_bytes": 1024}]}
         with patch.object(MediaClient, "info", return_value=info) as lookup, \
                 patch.object(Job, "download") as download:
             for prefix in ("all ", "All  ", "ALL\n"):
@@ -221,7 +221,7 @@ class TelegramTests(unittest.IsolatedAsyncioTestCase):
                                   text="/dl@trueloaderbot https://youtu.be/uMDILUrRK-k")
                 status = Message(message_id=8, date=now, chat=chat)
                 info = {"platform": "youtube", "formats": [
-                    {"kind": "video", "label": "360p", "fast": True, "size_bytes": 512},
+                    {"kind": "video", "label": "360p", "short_side": 360, "fast": True, "size_bytes": 512},
                 ]}
                 calls = []
 

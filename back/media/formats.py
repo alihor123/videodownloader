@@ -245,8 +245,12 @@ def build_format_list(info, extra_fast_heights=(), *, include_video_only=False, 
         selector_height = media_format["height"]
         has_audio = has_audio_stream(media_format)
         size = get_filesize(media_format) + (0 if has_audio else max_audio_size)
-        formats.append({"height": selector_height, "kind": "video", "label": f"{display_height}p", "ext": "mp4",
-                        "size": format_filesize(size), "size_bytes": int(size or 0), "fast": selector_height in fast_by_height})
+        item = {"height": selector_height, "kind": "video", "label": f"{display_height}p", "ext": "mp4",
+                "size": format_filesize(size), "size_bytes": int(size or 0), "fast": selector_height in fast_by_height}
+        if include_sizes:
+            # Для автоподбора нужна короткая сторона кадра, а height используется при скачивании.
+            item["short_side"] = min(media_format.get("width") or selector_height, selector_height)
+        formats.append(item)
 
     for quality, media_format in sorted(audio_by_quality.items(), key=lambda item: get_audio_bitrate(item[1])):
         size = get_filesize(media_format)
