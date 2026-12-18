@@ -84,7 +84,7 @@ def cancel(key: str) -> InlineKeyboardMarkup:
 
 def replace(key: str) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="⏹ Отменить текущую и начать новую", callback_data=f"replace:{key}", style="danger")],
+        [InlineKeyboardButton(text="Отменить текущую и начать новую", callback_data=f"replace:{key}", style="danger")],
         [InlineKeyboardButton(text="Оставить", callback_data=f"keep:{key}")],
     ])
 
