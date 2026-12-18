@@ -14,7 +14,7 @@ from media.formats import (
     select_fast_format,
 )
 from media.ytdlp import (
-    extract_info, get_download_ydl_opts, get_info_ydl_opts,
+    download_from_info, extract_info, get_download_ydl_opts, get_info_ydl_opts,
 )
 
 platform_id = None
@@ -186,6 +186,18 @@ def get_download_progress(data, current_file, current_track):
     return stage, progress, current_file, current_track
 
 
+def emit_source(info):
+    """Передаём ссылки на потоки только родительскому процессу, отдельно от ответа API."""
+    from yt_dlp import YoutubeDL
+
+    fields = ("id", "title", "formats", "webpage_url", "extractor", "extractor_key",
+              "duration", "http_headers", "live_status", "is_live", "timestamp")
+    source = YoutubeDL.sanitize_info({k: info[k] for k in fields if k in info}, remove_private_keys=True)
+    # Большие плейлисты фрагментов не помещаются в канал событий.
+    if source.get("formats") and len(json.dumps(source)) <= 256 * 1024:
+        emit("source", data=source)
+
+
 def main():
     """Читает параметры задачи и выполняет получение информации или скачивание медиа."""
     # Backend сначала закрепляет процесс в группе/Job, затем разрешает работу
@@ -267,8 +279,13 @@ def main():
     opts["match_filter"] = reject_live
     from yt_dlp.utils import DownloadError
     try:
-        info = extract_info(source_url, opts, download=payload["mode"] == "download")
+        if source := payload.get("source"):
+            info = source if payload["mode"] == "fast" else download_from_info(source, opts)
+        else:
+            info = extract_info(source_url, opts, download=payload["mode"] == "download")
     except DownloadError as error:
+        if payload.get("source"):
+            raise
         if should_retry_without_youtube_cookies(error, platform["id"], cookie_file):
             opts.pop("cookiefile", None)
             info = extract_info(source_url, opts, download=payload["mode"] == "download")
@@ -286,6 +303,8 @@ def main():
         if not formats:
             raise ValueError("Нет доступных форматов для скачивания")
         # Все загрузки проходят через управляемый worker, включая цельные MP4.
+        if payload.get("cache_source"):
+            emit_source(info)
         view_count = info.get("view_count")
         duration = info.get("duration")
         emit("result", data={"title": info.get("title", "Видео"), "thumbnail": info.get("thumbnail"),

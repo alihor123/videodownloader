@@ -57,6 +57,12 @@ def get_video_url(url):
     return urllib.parse.urlunsplit(parsed_url._replace(query=urllib.parse.urlencode(query)))
 
 
+def download_from_info(info, ydl_opts):
+    """Повторно выбираем дорожки под нужное качество без запроса страницы."""
+    with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+        return ydl.process_ie_result(info, download=True)
+
+
 def extract_info(url, ydl_opts, download=False):
     """Запускает yt-dlp для одного видео с выбранными настройками и режимом скачивания."""
     with yt_dlp.YoutubeDL(ydl_opts) as ydl:

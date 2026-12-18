@@ -107,6 +107,35 @@ QUEUES: dict[str, asyncio.Queue] = {}
 WORKERS: list[asyncio.Task] = []
 
 
+# Одна последняя ссылка на пользователя. Подписанные URL не попадают в API и БД.
+SOURCE_TTL = 120
+SOURCES = {}
+
+
+def remember_source(task, source):
+    if not task.telegram_user_id or task.mode != "info" or task.cancel.is_set():
+        return
+    SOURCES.pop(task.telegram_user_id, None)
+    if len(SOURCES) >= 32:
+        SOURCES.pop(next(iter(SOURCES)))
+    SOURCES[task.telegram_user_id] = (time.monotonic() + SOURCE_TTL, task.url, task.proxy_key, source)
+
+
+def take_source(task):
+    """Используем данные один раз и с того же исходящего IP."""
+    if task.mode != "download" or not task.telegram_user_id or task.proxy_attempts:
+        return None
+    cached = SOURCES.get(task.telegram_user_id)
+    if not cached or cached[1] != task.url:
+        return None
+    expires, _, proxy_key, source = SOURCES.pop(task.telegram_user_id)
+    if expires <= time.monotonic():
+        return None
+    task.proxy_key = proxy_key
+    task.proxy_attempts = 1
+    return source
+
+
 def cleanup_directory(task):
     """Удаление временной папки задачи вместе с её файлами."""
     directory = task.directory.resolve()
@@ -259,7 +288,7 @@ async def cancel_task(task_id: UUID, *, telegram_user_id=None):
 
 async def read_events(process, task):
     """Чтение JSON-сообщений worker: прогресс, результат, ошибки и переход режима."""
-    result = None
+    result = source = None
     error_message = "Не удалось получить видео. Попробуйте ещё раз"
     while line := await process.stdout.readline():
         event = json.loads(line)
@@ -268,6 +297,8 @@ async def read_events(process, task):
             task.progress = event.get("progress")
         elif event.get("event") == "fallback":
             task.fallback_requested = True
+        elif event.get("event") == "source":
+            source = event["data"]
         elif event.get("event") == "result":
             result = event["data"]
         elif event.get("event") == "error":
@@ -277,6 +308,8 @@ async def read_events(process, task):
     await process.wait()
     if process.returncode or result is None:
         raise RuntimeError(error_message)
+    if source:
+        remember_source(task, source)
     return result
 
 
@@ -299,7 +332,7 @@ async def queue_worker(queue_name):
             task.status = task.stage = "running"
             task.runner = asyncio.create_task(run_task(task), name=f"media-{task.id}")
             await task.runner
-            if (task.fallback_requested or task.retry_with_another_proxy) and not task.cancel.is_set():
+            if task.status == "queued" and not task.cancel.is_set():
                 task.fallback_requested = False
                 task.retry_with_another_proxy = False
                 requeue = True
@@ -371,6 +404,7 @@ async def run_task(task):
         if task.cancel.is_set():
             return
         task.status, task.stage = "running", "preparing"
+        source = take_source(task)
         if task.proxy_key is None:
             task.proxy_key = get_proxy_key()
             task.proxy_attempts += 1
@@ -391,6 +425,8 @@ async def run_task(task):
                    "height": task.height, "kind": task.format_kind,
                    "include_video_only": task.include_video_only,
                    "include_sizes": task.telegram_user_id is not None,
+                   "cache_source": task.mode == "info" and task.telegram_user_id is not None,
+                   "source": source,
                    "directory": str(task.directory), "max_bytes": settings.media_max_bytes,
                    "proxy": get_proxy_url(task.proxy_key)}
         process.stdin.write((json.dumps(payload) + "\n").encode())
@@ -406,7 +442,15 @@ async def run_task(task):
             return
         if output not in done:
             raise TimeoutError("Подготовка файла заняла слишком много времени. Попробуйте ещё раз")
-        task.result = output.result()
+        try:
+            task.result = output.result()
+        except RuntimeError:
+            if not source or task.delivery_mode == "fast":
+                raise
+            # Ссылка могла устареть. Новый процесс начнёт с чистой папки и свежего разбора.
+            task.status = task.stage = "queued"
+            task.proxy_error_kind = None
+            return
         if task.mode == "download" and task.delivery_mode != "fast":
             path = task.directory / task.result["filename"]
             if path.resolve().parent != task.directory.resolve() or not path.is_file():
@@ -465,6 +509,9 @@ async def reap_tasks():
     while True:
         await asyncio.sleep(2)
         now = time.monotonic()
+        for user_id, (expires, *_) in list(SOURCES.items()):
+            if expires <= now:
+                SOURCES.pop(user_id)
         for task in list(TASKS.values()):
             try:
                 if task.status in TERMINAL:
@@ -522,3 +569,4 @@ async def shutdown_tasks(reaper):
     await asyncio.gather(*WORKERS, return_exceptions=True)
     WORKERS.clear()
     TASKS.clear()
+    SOURCES.clear()
