@@ -9,6 +9,8 @@ from uuid import uuid4
 
 import httpx
 from aiogram import Bot, Dispatcher
+from aiogram.exceptions import TelegramForbiddenError
+from aiogram.filters import CommandObject
 from aiogram.types import BotFullInfo, Chat, Message, Update, User
 
 from app import app
@@ -165,6 +167,7 @@ class TelegramTests(unittest.IsolatedAsyncioTestCase):
         for message.text in ("Привет", "all", url + " " + url):
             await dialogs.message(message)
             message.answer.assert_awaited_with("Пришлите одну ссылку на видео.")
+        message.delete.assert_not_awaited()
 
     async def test_group_dispatch_and_rate_limit(self):
         dialogs = Dialogs(settings, AsyncMock())
@@ -202,6 +205,68 @@ class TelegramTests(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(dialogs.jobs[(-300, 43)].manual)
                 self.assertEqual(execute.await_count, 2)
                 self.assertEqual(reply.await_count, 2)
+
+    async def test_dl_deletes_only_after_card_and_keeps_downloading_if_forbidden(self):
+        for chat_type, chat_id in (("private", 42), ("supergroup", -200)):
+            with self.subTest(chat_type=chat_type):
+                bot = Bot("100:fake")
+                bot._me = BotFullInfo.model_construct(id=100, is_bot=True, first_name="Bot", username="trueloaderbot")
+                dialogs = Dialogs(settings, AsyncMock())
+                dp = Dispatcher()
+                register_handlers(dp, dialogs)
+                chat = Chat(id=chat_id, type=chat_type)
+                now = datetime.now(timezone.utc)
+                user = User(id=42, is_bot=False, first_name="Test")
+                command = Message(message_id=7, date=now, chat=chat, from_user=user,
+                                  text="/dl@trueloaderbot https://youtu.be/uMDILUrRK-k")
+                status = Message(message_id=8, date=now, chat=chat)
+                info = {"platform": "youtube", "formats": [
+                    {"kind": "video", "label": "360p", "fast": True, "size_bytes": 512},
+                ]}
+                calls = []
+
+                async def show_card(*args, **kwargs):
+                    calls.append("card")
+
+                async def delete_command(self):
+                    calls.append(("delete", self.message_id))
+                    if chat_type == "supergroup":
+                        raise TelegramForbiddenError(method=None, message="not enough rights")
+
+                async def download(*args, **kwargs):
+                    calls.append("download")
+
+                async with bot:
+                    with (patch.object(Message, "answer", new=AsyncMock(return_value=status)) as answer,
+                          patch.object(Message, "reply", new=AsyncMock(return_value=status)) as reply,
+                          patch.object(Message, "edit_text", new=AsyncMock(side_effect=show_card)),
+                          patch.object(Message, "delete", new=delete_command),
+                          patch.object(MediaClient, "info", return_value=info),
+                          patch.object(MediaClient, "cancel", new_callable=AsyncMock) as cancel,
+                          patch.object(Job, "download", new=AsyncMock(side_effect=download))):
+                        await dp.feed_update(bot, Update(update_id=1, message=command))
+                        job = dialogs.jobs[(chat_id, 42)]
+                        await job.task
+                        self.assertEqual(calls, ["card", ("delete", 7), "download"])
+                        self.assertEqual(answer.await_count + reply.await_count, 1)
+                        self.assertIsNone(job.status)
+                        cancel.assert_not_awaited()
+
+    async def test_dl_request_stays_if_video_lookup_fails(self):
+        dialogs = Dialogs(settings, AsyncMock())
+        message = AsyncMock()
+        message.chat.type = "private"
+        message.chat.id = 42
+        message.sender_chat = None
+        message.from_user.id = 42
+        message.from_user.is_bot = False
+        with (patch.object(MediaClient, "info", side_effect=MediaError("Видео недоступно")),
+              patch.object(MediaClient, "cancel", new_callable=AsyncMock)):
+            await dialogs.command_download(message, CommandObject(
+                prefix="/", command="dl", args="https://youtu.be/uMDILUrRK-k",
+            ))
+            await dialogs.jobs[(42, 42)].task
+            message.delete.assert_not_awaited()
 
     async def test_group_buttons_require_original_chat_and_author(self):
         dialogs = Dialogs(settings, AsyncMock())
