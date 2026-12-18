@@ -257,7 +257,7 @@ class TelegramTests(unittest.IsolatedAsyncioTestCase):
                 await asyncio.gather(*(job.task for job in dialogs.jobs.values()))
                 execute.assert_awaited_once()
                 self.assertEqual(set(dialogs.jobs), {(-200, 42)})
-                self.assertFalse(dialogs.jobs[(-200, 42)].delete_command)
+                self.assertTrue(dialogs.jobs[(-200, 42)].delete_command)
                 self.assertEqual([call.args for call in db.set_auto_download.await_args_list],
                                  [(-200, True), (-200, False), (-200, True)])
                 self.assertEqual([call.args for call in members.await_args_list], [(-200, 42), (-200, 43)])

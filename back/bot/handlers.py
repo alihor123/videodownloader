@@ -298,7 +298,7 @@ class Dialogs:
         except ValueError:
             return
         if await self.db.auto_download_enabled(message.chat.id):
-            await self.handle_download_command(message, "", url)
+            await self.handle_download_command(message, "dl", url)
 
     async def configure_group_download(self, message: Message, command: CommandObject, bot: Bot):
         if message.sender_chat:
