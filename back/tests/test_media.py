@@ -16,7 +16,7 @@ from config import BASE_DIR, settings
 from media.router import InfoRequest, ManagedFastResponse, ManagedFileResponse, get_info
 from media import tasks as manager
 from media.platforms import detect_platform, normalize_platform_url
-from media.formats import build_format_list, format_duration, format_filesize, select_fast_format
+from media.formats import build_format_list, format_duration, format_filesize, get_display_title, select_fast_format
 import process_tree
 from media.worker import (
     get_download_progress, get_platform_cookie_file, get_proxy_error_kind, get_user_error,
@@ -99,6 +99,17 @@ class PlatformsTest(unittest.TestCase):
     def test_unknown_filesize_is_not_shown_as_a_fake_size(self):
         """Проверяет отсутствие выдуманного размера у файла неизвестной длины."""
         self.assertIsNone(format_filesize(0))
+
+    def test_twitter_bot_uses_post_text_without_the_attachment_link(self):
+        media_link = "https://t.co/QftUWKMxus"
+        info = {"title": f"Грыжа⚖️ - {media_link}", "description": media_link}
+        self.assertIsNone(get_display_title(info, "twitter", telegram=True))
+        self.assertIsNone(get_display_title({"title": info["title"]}, "twitter", telegram=True))
+        self.assertEqual(get_display_title(info, "twitter"), info["title"])
+        self.assertEqual(get_display_title(info, "youtube", telegram=True), info["title"])
+        text = "Смотрите https://example.com — мой ролик"
+        info["description"] = f"{text}\n{media_link}"
+        self.assertEqual(get_display_title(info, "twitter", telegram=True), text)
 
     def test_portrait_tiktok_quality_uses_shorter_side(self):
         """Проверяет определение качества вертикального видео по короткой стороне."""

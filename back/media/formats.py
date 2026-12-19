@@ -150,6 +150,14 @@ def format_audio_quality(bitrate):
     return "Audio High"
 
 
+def get_display_title(info, platform: str, *, telegram: bool = False) -> str | None:
+    if telegram and platform == "twitter":
+        text = (info.get("description") or "").strip()
+        # X обычно добавляет короткую ссылку на вложение в конце текста поста.
+        return re.sub(r"(?:^|\s)https?://t\.co/[A-Za-z0-9]+$", "", text, flags=re.IGNORECASE).rstrip() or None
+    return info.get("title") or (None if telegram else "Видео")
+
+
 def get_safe_title(info):
     """Удаляет из названия символы, которые не используются в имени скачиваемого файла."""
     return re.sub(r"[^\w ._\-()]", "", info.get("title", "video")) or "video"

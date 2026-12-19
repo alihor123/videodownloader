@@ -10,7 +10,7 @@ import httpx
 from config import settings
 from media.platforms import detect_platform, normalize_platform_url
 from media.formats import (
-    build_format_list, format_duration, format_views, get_output_ext, get_safe_title,
+    build_format_list, format_duration, format_views, get_display_title, get_output_ext, get_safe_title,
     select_fast_format,
 )
 from media.ytdlp import (
@@ -307,7 +307,7 @@ def main():
             emit_source(info)
         view_count = info.get("view_count")
         duration = info.get("duration")
-        title = info.get("title") or (None if payload.get("include_sizes") else "Видео")
+        title = get_display_title(info, platform["id"], telegram=payload.get("include_sizes", False))
         emit("result", data={"title": title, "thumbnail": info.get("thumbnail"),
                              "uploader": info.get("uploader") or "Неизвестный автор",
                              "duration": format_duration(duration) if duration else None,
