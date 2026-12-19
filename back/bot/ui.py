@@ -45,14 +45,24 @@ def media_caption(
     title: str | None, sender=None, *, source_url: str | None = None, show_signature: bool = True,
 ) -> str | None:
     lines = []
-    if title and title.strip():
-        lines.append(f"<b>{escape(title.strip()[:300])}</b>")
+    title = (title or "").strip()[:300]
+    if title:
+        lines.append(f"<b>{escape(title)}</b>")
     source_lines = []
+    sender_line = ""
     if sender is not None:
         name = f"@{sender.username}" if sender.username else sender.full_name[:60]
-        source_lines.append(f"От {escape(name)}")
+        sender_line = f"От {name}"
+        source_lines.append(escape(sender_line))
     if source_url:
-        source_lines.append(f'<a href="{escape(source_url, quote=True)}">Открыть оригинал</a>')
+        # В подписи Telegram ограничивает видимый текст, поэтому сохраняем полный href.
+        other_text = f"{title}\n\n{sender_line}\n\n\n{CAPTION if show_signature else ''}"
+        available = 2 * 1024 - len(other_text.encode("utf-16-le"))
+        encoded_url = source_url.encode("utf-16-le")
+        label = source_url
+        if len(encoded_url) > available:
+            label = encoded_url[:available - 2].decode("utf-16-le", errors="ignore") + "…"
+        source_lines.append(f'<a href="{escape(source_url, quote=True)}">{escape(label)}</a>')
     if source_lines:
         lines.append("\n".join(source_lines))
     if show_signature:

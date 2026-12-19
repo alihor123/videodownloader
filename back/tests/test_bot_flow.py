@@ -85,7 +85,7 @@ class TelegramTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(client.limit, ui.LIMIT)
                 media = job.status.edit_media.await_args.kwargs["media"]
                 self.assertEqual(media.type, kind)
-                original = f'<a href="{job.url}">Открыть оригинал</a>'
+                original = f'<a href="{job.url}">{job.url}</a>'
                 self.assertEqual(
                     media.caption, f"<b>Проверка</b>\n\nОт @tester\n{original}" if hidden
                     else f"<b>Проверка</b>\n\n{original}\n\n{ui.CAPTION}",
