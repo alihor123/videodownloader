@@ -243,7 +243,8 @@ class TelegramTests(unittest.IsolatedAsyncioTestCase):
         message.from_user = User(id=43, is_bot=False, first_name="Test")
         await dialogs.settings_command(message, bot)
         buttons = message.answer.await_args.kwargs["reply_markup"].inline_keyboard
-        self.assertEqual(len(buttons), 3)
+        self.assertEqual(len(buttons), 4)
+        self.assertEqual(buttons[-1][0].text, "Закрыть")
         self.assertEqual(buttons[0][0].callback_data, "settings:-200:auto_download:0")
 
         query = AsyncMock(message=message)
@@ -264,6 +265,30 @@ class TelegramTests(unittest.IsolatedAsyncioTestCase):
         message.chat = Chat(id=44, type="private")
         await dialogs.settings_callback(query, bot)
         db.set_group_caption_hidden.assert_awaited_once_with(-200, True)
+
+    async def test_close_settings_deletes_menu_without_sending_confirmation(self):
+        db = AsyncMock()
+        db.is_admin.return_value = False
+        dialogs = Dialogs(settings, db)
+        bot = AsyncMock()
+        bot.get_chat_member.return_value = SimpleNamespace(status="member")
+        query = AsyncMock(message=AsyncMock(chat=Chat(id=-200, type="supergroup")))
+        query.from_user = User(id=42, is_bot=False, first_name="Test")
+        await dialogs.close_settings(query, bot)
+        query.message.delete.assert_not_awaited()
+
+        bot.get_chat_member.return_value = SimpleNamespace(status="administrator")
+        await dialogs.close_settings(query, bot)
+        query.message.delete.assert_awaited_once()
+        query.answer.assert_awaited_with()
+        query.message.answer.assert_not_awaited()
+        query.message.edit_text.assert_not_awaited()
+
+        db.is_admin.return_value = True
+        query.message = AsyncMock(chat=Chat(id=42, type="private"))
+        await dialogs.close_settings(query, bot)
+        query.message.delete.assert_awaited_once()
+        query.message.answer.assert_not_awaited()
 
     async def test_group_download_hint_reflects_auto_download_setting(self):
         db = AsyncMock()

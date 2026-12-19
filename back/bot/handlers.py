@@ -282,9 +282,9 @@ class Dialogs:
     async def show_groups(self, respond, page: int):
         size = ui.GROUP_PAGE_SIZE
         groups = await self.db.list_groups(page * size, size + 1)
-        if not groups and page == 0:
-            return await respond("Группы появятся в списке после первого запроса на скачивание.")
         markup = ui.group_choices(groups[:size], page, len(groups) > size)
+        if not groups and page == 0:
+            return await respond("Группы появятся в списке после первого запроса на скачивание.", reply_markup=markup)
         await respond("<b>Настройки групп</b>\nВыбери группу из списка.", reply_markup=markup)
 
     async def group_settings_callback(self, query: CallbackQuery, bot: Bot):
@@ -376,6 +376,17 @@ class Dialogs:
         if not allowed:
             return await message.answer(ui.error("Эта команда доступна админам группы и videoloader."))
         await self.show_chat_settings(message.answer, bot, chat.id, title=chat.title or "Группа")
+
+    async def close_settings(self, query: CallbackQuery, bot: Bot):
+        await query.answer()
+        chat = query.message.chat
+        with suppress(TelegramAPIError):
+            if chat.type == ChatType.PRIVATE:
+                allowed = await self.db.is_admin(query.from_user.id)
+            else:
+                allowed = await self.can_manage_chat(bot, chat.id, query.from_user)
+            if allowed:
+                await remove(query.message)
 
     async def settings_callback(self, query: CallbackQuery, bot: Bot):
         action = SETTINGS_ACTION.fullmatch(query.data or "")
@@ -506,6 +517,10 @@ def register_handlers(dp: Dispatcher, dialogs: Dialogs):
     dp.callback_query.register(
         dialogs.settings_callback, F.message.chat.type.in_(GROUP_CHAT_TYPES | {ChatType.PRIVATE}),
         F.data.startswith("settings:"),
+    )
+    dp.callback_query.register(
+        dialogs.close_settings, F.message.chat.type.in_(GROUP_CHAT_TYPES | {ChatType.PRIVATE}),
+        F.data == "close_settings",
     )
     dp.callback_query.register(
         dialogs.callback, F.message.chat.type.in_(GROUP_CHAT_TYPES | {ChatType.PRIVATE}), F.data,

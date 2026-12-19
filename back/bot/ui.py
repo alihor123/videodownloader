@@ -126,6 +126,10 @@ def choices(items: list[dict], key: str) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
+def close_settings_button() -> InlineKeyboardButton:
+    return InlineKeyboardButton(text="Закрыть", callback_data="close_settings")
+
+
 def group_choices(groups, page: int, has_next: bool) -> InlineKeyboardMarkup:
     rows = []
     for group in groups:
@@ -140,6 +144,7 @@ def group_choices(groups, page: int, has_next: bool) -> InlineKeyboardMarkup:
         navigation.append(InlineKeyboardButton(text="Дальше", callback_data=f"groups:{page + 1}"))
     if navigation:
         rows.append(navigation)
+    rows.append([close_settings_button()])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
@@ -161,6 +166,7 @@ def chat_settings_choices(chat, show_signature: bool | None = None) -> InlineKey
         )])
     if show_signature is not None:
         rows.append([InlineKeyboardButton(text="К списку групп", callback_data="groups:0")])
+    rows.append([close_settings_button()])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
