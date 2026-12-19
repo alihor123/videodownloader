@@ -75,7 +75,7 @@ class BotUiTests(unittest.TestCase):
 
     def test_media_caption_omits_missing_title_and_optional_lines(self):
         sender = User(id=42, is_bot=False, first_name="Имя", username="tester")
-        self.assertEqual(ui.media_caption("<Клип>", sender), "От @tester\n<b>&lt;Клип&gt;</b>\n\n" + ui.CAPTION)
+        self.assertEqual(ui.media_caption("<Клип>", sender), "<b>&lt;Клип&gt;</b>\n\nОт @tester\n\n" + ui.CAPTION)
         self.assertEqual(ui.media_caption(None, sender, show_signature=False), "От @tester")
         self.assertIsNone(ui.media_caption(" ", show_signature=False))
 

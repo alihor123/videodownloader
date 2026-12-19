@@ -86,7 +86,7 @@ class TelegramTests(unittest.IsolatedAsyncioTestCase):
                 media = job.status.edit_media.await_args.kwargs["media"]
                 self.assertEqual(media.type, kind)
                 self.assertEqual(
-                    media.caption, "От @tester\n<b>Проверка</b>" if hidden
+                    media.caption, "<b>Проверка</b>\n\nОт @tester" if hidden
                     else "<b>Проверка</b>\n\nСкачано с помощью @trueloaderbot",
                 )
                 message.answer_video.assert_not_awaited()

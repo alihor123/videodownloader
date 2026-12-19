@@ -43,14 +43,14 @@ def error(text: str) -> str:
 
 def media_caption(title: str | None, sender=None, *, show_signature: bool = True) -> str | None:
     lines = []
+    if title and title.strip():
+        lines.append(f"<b>{escape(title.strip()[:300])}</b>")
     if sender is not None:
         name = f"@{sender.username}" if sender.username else sender.full_name[:60]
         lines.append(f"От {escape(name)}")
-    if title and title.strip():
-        lines.append(f"<b>{escape(title.strip()[:300])}</b>")
     if show_signature:
-        lines.append(f"\n{CAPTION}" if lines else CAPTION)
-    return "\n".join(lines) or None
+        lines.append(CAPTION)
+    return "\n\n".join(lines) or None
 
 
 def formats(info: dict, limit=LIMIT) -> list[dict]:
