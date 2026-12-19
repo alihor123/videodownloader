@@ -64,6 +64,8 @@ class TelegramTests(unittest.IsolatedAsyncioTestCase):
                 db = AsyncMock()
                 db.begin.return_value = 1
                 db.group_hides_caption.return_value = hidden
+                db.get_chat_settings.return_value = SimpleNamespace(show_sender=True)
+                message.from_user = User(id=42, is_bot=False, first_name="Test", username="tester")
 
                 def respond(request):
                     if request.url.path.endswith("/handoff"):
@@ -83,7 +85,10 @@ class TelegramTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(client.limit, ui.LIMIT)
                 media = job.status.edit_media.await_args.kwargs["media"]
                 self.assertEqual(media.type, kind)
-                self.assertEqual(media.caption, None if hidden else "Скачано с помощью @trueloaderbot")
+                self.assertEqual(
+                    media.caption, "От @tester\n<b>Проверка</b>" if hidden
+                    else "<b>Проверка</b>\n\nСкачано с помощью @trueloaderbot",
+                )
                 message.answer_video.assert_not_awaited()
                 message.answer_audio.assert_not_awaited()
                 db.begin.assert_awaited_once_with(42, "youtube", item, group_id=-100 if hidden else None)
@@ -220,59 +225,65 @@ class TelegramTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(execute.await_count, 5)
                 self.assertEqual(answer.await_count, 5)
 
-    async def test_group_auto_download_can_be_toggled_by_both_admin_roles(self):
+    async def test_group_settings_accept_both_admin_roles_and_block_signature_changes(self):
         db = AsyncMock()
-        states = {}
-        db.auto_download_enabled.side_effect = lambda chat_id: states.get(chat_id, False)
-        db.set_auto_download.side_effect = lambda chat_id, enabled: states.update({chat_id: enabled})
+        group = SimpleNamespace(chat_id=-200, title="Test", hide_caption=False)
+        db.get_group.return_value = group
+        db.get_chat_settings.return_value = SimpleNamespace(
+            chat_id=-200, auto_download=True, delete_source=False, show_sender=True,
+        )
         db.is_admin.side_effect = lambda user_id: user_id == 44
         dialogs = Dialogs(settings, db)
-        dp = Dispatcher()
-        register_handlers(dp, dialogs)
-        bot = Bot("100:fake")
-        bot._me = BotFullInfo.model_construct(id=100, is_bot=True, first_name="Bot", username="trueloaderbot")
-        url = "https://youtu.be/uMDILUrRK-k"
+        bot = AsyncMock(id=100)
+        bot.get_chat_member.side_effect = lambda chat_id, user_id: SimpleNamespace(
+            status="administrator" if user_id == 43 else "member"
+        )
+        chat = Chat(id=-200, type="supergroup", title="Test")
+        message = AsyncMock(chat=chat, sender_chat=None)
+        message.from_user = User(id=43, is_bot=False, first_name="Test")
+        await dialogs.settings_command(message, bot)
+        buttons = message.answer.await_args.kwargs["reply_markup"].inline_keyboard
+        self.assertEqual(len(buttons), 3)
+        self.assertEqual(buttons[0][0].callback_data, "settings:-200:auto_download:0")
 
-        async def send(number, text, user_id=42, chat_id=-200):
-            await dp.feed_update(bot, Update(update_id=number, message=Message(
-                message_id=number, date=datetime.now(timezone.utc), text=text,
-                chat=Chat(id=chat_id, type="supergroup"),
-                from_user=User(id=user_id, is_bot=False, first_name="Test"),
-            )))
+        query = AsyncMock(message=message)
+        query.data = "settings:-200:auto_download:0"
+        query.from_user = User(id=42, is_bot=False, first_name="Test")
+        await dialogs.settings_callback(query, bot)
+        db.set_chat_setting.assert_not_awaited()
 
-        def get_member(chat_id, user_id):
-            return SimpleNamespace(status="administrator" if user_id == 43 else "member")
+        query.from_user = message.from_user
+        await dialogs.settings_callback(query, bot)
+        db.set_chat_setting.assert_awaited_once_with(-200, "auto_download", False)
 
-        async with bot:
-            with (patch.object(bot, "get_chat_member", side_effect=get_member) as members,
-                  patch.object(Message, "answer", new_callable=AsyncMock) as answer,
-                  patch.object(Job, "execute", new_callable=AsyncMock) as execute):
-                await send(1, url)
-                answer.assert_not_awaited()
-                await send(2, "/dlon")
-                db.set_auto_download.assert_not_awaited()
-                await send(3, "/dlon@trueloaderbot", user_id=43)
-                await send(4, url)
-                await send(5, url, chat_id=-201)
-                await send(6, "https://example.com/anything")
-                await send(7, "/dloff", user_id=44)
-                await send(8, url, user_id=45)
-                await send(9, "/dlonn", user_id=44)
+        query.from_user = User(id=44, is_bot=False, first_name="Admin")
+        query.data = "settings:-200:signature:0"
+        await dialogs.settings_callback(query, bot)
+        db.set_group_caption_hidden.assert_not_awaited()
 
-                await asyncio.gather(*(job.task for job in dialogs.jobs.values()))
-                execute.assert_awaited_once()
-                self.assertEqual(set(dialogs.jobs), {(-200, 42)})
-                self.assertTrue(dialogs.jobs[(-200, 42)].delete_command)
-                self.assertEqual([call.args for call in db.set_auto_download.await_args_list],
-                                 [(-200, True), (-200, False), (-200, True)])
-                self.assertEqual([call.args for call in members.await_args_list], [(-200, 42), (-200, 43)])
+        message.chat = Chat(id=44, type="private")
+        await dialogs.settings_callback(query, bot)
+        db.set_group_caption_hidden.assert_awaited_once_with(-200, True)
+
+    async def test_group_download_hint_reflects_auto_download_setting(self):
+        db = AsyncMock()
+        dialogs = Dialogs(settings, db)
+        message = AsyncMock(chat=Chat(id=-200, type="supergroup"))
+        db.auto_download_enabled.return_value = True
+        await dialogs.download_link(message, "", delete_command=True)
+        message.answer.assert_awaited_with("Отправьте ссылку на видео.")
+        db.auto_download_enabled.return_value = False
+        await dialogs.download_link(message, "", delete_command=True)
+        message.answer.assert_awaited_with("Пришлите команду <code>/dl</code> и одну ссылку на видео.")
 
     async def test_dl_deletes_only_after_card_and_keeps_downloading_if_forbidden(self):
         for chat_type, chat_id in (("private", 42), ("supergroup", -200)):
             with self.subTest(chat_type=chat_type):
                 bot = Bot("100:fake")
                 bot._me = BotFullInfo.model_construct(id=100, is_bot=True, first_name="Bot", username="trueloaderbot")
-                dialogs = Dialogs(settings, AsyncMock())
+                db = AsyncMock()
+                db.get_chat_settings.return_value = SimpleNamespace(delete_source=True)
+                dialogs = Dialogs(settings, db)
                 dp = Dispatcher()
                 register_handlers(dp, dialogs)
                 chat = Chat(id=chat_id, type=chat_type)
@@ -394,22 +405,26 @@ class TelegramTests(unittest.IsolatedAsyncioTestCase):
         message.text = "/groups"
         query = AsyncMock()
         query.from_user.id = 42
-        query.data = "groups:0:-100:1"
+        query.data = "groups:0:-100"
 
         db.is_admin.return_value = False
         await dialogs.message(message)
-        await dialogs.group_settings_callback(query)
+        await dialogs.group_settings_callback(query, AsyncMock())
         db.list_groups.assert_not_awaited()
         db.set_group_caption_hidden.assert_not_awaited()
 
         db.is_admin.return_value = True
-        db.list_groups.return_value = [SimpleNamespace(chat_id=-100, title="Группа", hide_caption=False)]
+        db.get_group.return_value = SimpleNamespace(chat_id=-100, title="Группа", hide_caption=False)
+        db.list_groups.return_value = [db.get_group.return_value]
+        db.get_chat_settings.return_value = SimpleNamespace(chat_id=-100, auto_download=False, delete_source=False, show_sender=True)
         await dialogs.message(message)
         markup = message.answer.await_args.kwargs["reply_markup"]
         self.assertEqual(markup.inline_keyboard[0][0].callback_data, query.data)
-        await dialogs.group_settings_callback(query)
-        db.set_group_caption_hidden.assert_awaited_once_with(-100, True)
+        await dialogs.group_settings_callback(query, AsyncMock())
+        db.set_group_caption_hidden.assert_not_awaited()
         query.message.edit_text.assert_awaited_once()
+        keyboard = query.message.edit_text.await_args.kwargs["reply_markup"].inline_keyboard
+        self.assertEqual(keyboard[3][0].callback_data, "settings:-100:signature:0")
 
     async def test_oversize_stream(self):
         def respond(request):

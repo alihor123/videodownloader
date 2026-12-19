@@ -16,7 +16,7 @@ from aiogram.exceptions import TelegramAPIError, TelegramBadRequest, TelegramRet
 from aiogram.filters import Command, CommandObject
 from aiogram.types import (
     BotCommand, BotCommandScopeAllGroupChats, CallbackQuery, FSInputFile,
-    InputMediaAudio, InputMediaDocument, InputMediaPhoto, InputMediaVideo, LinkPreviewOptions, Message,
+    InputMediaAudio, InputMediaDocument, InputMediaPhoto, InputMediaVideo, LinkPreviewOptions, Message, User,
 )
 
 from fastapi import HTTPException
@@ -34,7 +34,8 @@ LINK = re.compile(r"(?:(all)\s+)?(https?://[^\s]+)", re.IGNORECASE)
 BARE_DOWNLOAD = re.compile(r"\s*(dl|all)\s+((?:all\s+)?https?://\S+)\s*\Z", re.IGNORECASE)
 GROUP_LINK = re.compile(r"\s*https?://\S+\s*\Z", re.IGNORECASE)
 GROUP_CHAT_TYPES = {ChatType.GROUP, ChatType.SUPERGROUP}
-GROUP_ACTION = re.compile(r"groups:([0-9]{1,6})(?::(-[0-9]{1,16}):([01]))?")
+GROUP_ACTION = re.compile(r"groups:([0-9]{1,6})(?::(-[0-9]{1,16}))?")
+SETTINGS_ACTION = re.compile(r"settings:(-[0-9]{1,16}):(auto_download|delete_source|show_sender|signature):([01])")
 
 
 async def remove(message):
@@ -119,15 +120,16 @@ class Job:
                 pass
         await self.edit_status(caption, markup)
 
-    async def deliver(self, path, item, cloud, caption=ui.CAPTION):
+    async def deliver(self, path, item, cloud, caption):
         self.sending = True
         with suppress(TelegramAPIError):
             await self.edit_status("📤 Отправляем в Telegram…")
         # Локальный Bot API сам читает файл по пути.
         media = FSInputFile(path) if cloud else path.as_uri()
-        options = dict(media=media, caption=caption)
+        options = dict(media=media, caption=caption, parse_mode="HTML")
         if item["kind"] == "audio":
-            result = InputMediaAudio(title=self.info["title"][:128], **options)
+            title = self.info.get("title")
+            result = InputMediaAudio(title=title[:128] if title else None, **options)
         elif path.suffix == ".mp4":
             result = InputMediaVideo(supports_streaming=True, **options)
         else:
@@ -150,9 +152,13 @@ class Job:
                     await client.save(path, self.report)
                 if client.size > client.limit:
                     raise FileTooLarge()
-                caption = ui.CAPTION
-                if group_id is not None and await db.group_hides_caption(group_id):
-                    caption = None
+                sender = None
+                show_signature = True
+                if group_id is not None:
+                    if (await db.get_chat_settings(group_id)).show_sender:
+                        sender = self.message.from_user
+                    show_signature = not await db.group_hides_caption(group_id)
+                caption = ui.media_caption(self.info.get("title"), sender, show_signature=show_signature)
                 await self.deliver(path, item, settings.telegram_cloud_mode, caption)
                 result = "sent"
             finally:
@@ -183,7 +189,9 @@ class Job:
                             await self.show_card(self.progress_text("Готовим файл…"), ui.cancel(self.key, True))
                         if self.delete_command:
                             self.delete_command = False
-                            await remove(self.message)
+                            chat = self.message.chat
+                            if chat.type not in GROUP_CHAT_TYPES or (await db.get_chat_settings(chat.id)).delete_source:
+                                await remove(self.message)
                         if self.selected is None:
                             return
                     await self.download(client, db, settings)
@@ -277,20 +285,27 @@ class Dialogs:
         if not groups and page == 0:
             return await respond("Группы появятся в списке после первого запроса на скачивание.")
         markup = ui.group_choices(groups[:size], page, len(groups) > size)
-        await respond("<b>Подпись под файлами</b>\nНажми на группу, чтобы поменять настройку.", reply_markup=markup)
+        await respond("<b>Настройки групп</b>\nВыбери группу из списка.", reply_markup=markup)
 
-    async def group_settings_callback(self, query: CallbackQuery):
+    async def group_settings_callback(self, query: CallbackQuery, bot: Bot):
         if not await self.db.is_admin(query.from_user.id):
             return await query.answer(ui.error("Эта кнопка доступна админам бота."))
         action = GROUP_ACTION.fullmatch(query.data or "")
         if not action:
             return await query.answer(ui.error("Эта кнопка уже устарела."))
-        page, chat_id, hidden = action.groups()
-        if chat_id and not await self.db.set_group_caption_hidden(int(chat_id), hidden == "1"):
+        page, chat_id = action.groups()
+        group = await self.db.get_group(int(chat_id)) if chat_id else None
+        if chat_id and group is None:
             return await query.answer(ui.error("Группа не найдена."))
         await query.answer()
         with suppress(TelegramBadRequest):
-            await self.show_groups(query.message.edit_text, int(page))
+            if group:
+                await self.show_chat_settings(
+                    query.message.edit_text, bot, group.chat_id, title=group.title,
+                    show_signature=not group.hide_caption,
+                )
+            else:
+                await self.show_groups(query.message.edit_text, int(page))
 
     async def command_download(self, message: Message, command: CommandObject):
         await self.handle_download_command(message, command.command, command.args or "")
@@ -326,39 +341,92 @@ class Dialogs:
         if await self.db.auto_download_enabled(message.chat.id):
             await self.handle_download_command(message, "dl", url)
 
-    async def configure_group_download(self, message: Message, command: CommandObject, bot: Bot):
-        if message.sender_chat:
-            # Анонимный админ отправляет команду от имени самой группы.
-            is_admin = message.sender_chat.id == message.chat.id
-        elif message.from_user and not message.from_user.is_bot:
-            try:
-                self.group_commands.check(message.from_user.id)
-            except HTTPException:
-                return
-            is_admin = await self.db.is_admin(message.from_user.id)
-            if not is_admin:
-                try:
-                    member = await bot.get_chat_member(message.chat.id, message.from_user.id)
-                except TelegramAPIError:
-                    return await message.answer(ui.error("Не удалось проверить права. Добавь бота в админы группы."))
-                is_admin = member.status in {ChatMemberStatus.ADMINISTRATOR, ChatMemberStatus.CREATOR}
-        else:
-            return
+    async def can_manage_chat(self, bot: Bot, chat_id: int, user: User | None) -> bool:
+        if user is None or user.is_bot:
+            return False
+        if await self.db.is_admin(user.id):
+            return True
+        member = await bot.get_chat_member(chat_id, user.id)
+        return member.status in {ChatMemberStatus.ADMINISTRATOR, ChatMemberStatus.CREATOR}
 
-        if not is_admin:
+    async def show_chat_settings(self, respond, bot: Bot, chat_id: int, *, title: str, show_signature=None):
+        chat = await self.db.get_chat_settings(chat_id)
+        text = f"⚙️ <b>Настройки группы</b>\n{escape(title[:100])}"
+        if chat.delete_source:
+            with suppress(TelegramAPIError):
+                member = await bot.get_chat_member(chat_id, bot.id)
+                can_delete = member.status == ChatMemberStatus.CREATOR or (
+                    member.status == ChatMemberStatus.ADMINISTRATOR and (
+                        member.can_delete_messages or (await bot.get_chat(chat_id)).type == ChatType.GROUP
+                    )
+                )
+                if not can_delete:
+                    text += "\n\nДля автоудаления дай боту право «Удаление сообщений»."
+        await respond(text, reply_markup=ui.chat_settings_choices(chat, show_signature))
+
+    async def settings_command(self, message: Message, bot: Bot):
+        chat = message.chat
+        try:
+            if message.sender_chat:
+                allowed = message.sender_chat.id == chat.id
+            else:
+                allowed = await self.can_manage_chat(bot, chat.id, message.from_user)
+        except TelegramAPIError:
+            return await message.answer(ui.error("Не удалось проверить права. Добавь бота в админы группы."))
+        if not allowed:
             return await message.answer(ui.error("Эта команда доступна админам группы и videoloader."))
-        enabled = command.command.lower() in {"dlon", "dlonn"}
-        await self.db.set_auto_download(message.chat.id, enabled)
-        text = ("Автоскачивание включено. Можно присылать ссылки без команды."
-                if enabled else "Автоскачивание выключено. Для загрузки отправь <code>/dl ссылка</code>.")
-        await message.answer(text)
+        await self.show_chat_settings(message.answer, bot, chat.id, title=chat.title or "Группа")
+
+    async def settings_callback(self, query: CallbackQuery, bot: Bot):
+        action = SETTINGS_ACTION.fullmatch(query.data or "")
+        if not action:
+            return await query.answer(ui.error("Эта кнопка уже устарела."))
+        chat_id, setting, enabled = action.groups()
+        chat_id = int(chat_id)
+        chat = query.message.chat
+
+        group = None
+        if chat.type == ChatType.PRIVATE:
+            if not await self.db.is_admin(query.from_user.id):
+                return await query.answer(ui.error("Эта кнопка доступна админам бота."))
+            group = await self.db.get_group(chat_id)
+            if group is None:
+                return await query.answer(ui.error("Группа не найдена."))
+        else:
+            if chat.id != chat_id or setting == "signature":
+                return await query.answer(ui.error("Эта кнопка недоступна в группе."))
+            try:
+                allowed = await self.can_manage_chat(bot, chat_id, query.from_user)
+            except TelegramAPIError:
+                return await query.answer(ui.error("Не удалось проверить права."))
+            if not allowed:
+                return await query.answer(ui.error("Эта кнопка доступна админам группы и videoloader."))
+
+        show_signature = not group.hide_caption if group else None
+        enabled = enabled == "1"
+        if setting == "signature":
+            if not await self.db.set_group_caption_hidden(chat_id, not enabled):
+                return await query.answer(ui.error("Группа не найдена."))
+            show_signature = enabled
+        else:
+            await self.db.set_chat_setting(chat_id, setting, enabled)
+        await query.answer()
+        with suppress(TelegramBadRequest):
+            await self.show_chat_settings(
+                query.message.edit_text, bot, chat_id,
+                title=group.title if group else chat.title or "Группа", show_signature=show_signature,
+            )
 
     async def download_link(self, message: Message, text: str, *, delete_command=False):
         match = LINK.fullmatch(text.strip())
         if not match or len(match[2]) > 2048:
-            hint = ("Пришлите команду <code>/dl</code> и одну ссылку на видео."
-                    if delete_command else "Пришлите одну ссылку на видео.")
-            return await message.answer(hint)
+            chat = message.chat
+            if chat.type in GROUP_CHAT_TYPES:
+                if await self.db.auto_download_enabled(chat.id):
+                    return await message.answer("Отправьте ссылку на видео.")
+                if delete_command:
+                    return await message.answer("Пришлите команду <code>/dl</code> и одну ссылку на видео.")
+            return await message.answer("Пришлите одну ссылку на видео.")
         manual, url = match.groups()
 
         job = self.jobs.get((message.chat.id, message.from_user.id))
@@ -428,12 +496,16 @@ def register_handlers(dp: Dispatcher, dialogs: Dialogs):
     dp.message.register(dialogs.bare_download, chat_filter, F.text.regexp(BARE_DOWNLOAD).as_("bare"))
     group_filter = F.chat.type.in_(GROUP_CHAT_TYPES)
     dp.message.register(
-        dialogs.configure_group_download, group_filter, Command("dlon", "dlonn", "dloff", ignore_case=True),
+        dialogs.settings_command, group_filter, Command("settings", ignore_case=True),
     )
     dp.message.register(dialogs.group_link, group_filter, F.text.regexp(GROUP_LINK))
     dp.message.register(dialogs.message, F.chat.type == ChatType.PRIVATE)
     dp.callback_query.register(
         dialogs.group_settings_callback, F.message.chat.type == ChatType.PRIVATE, F.data.startswith("groups:"),
+    )
+    dp.callback_query.register(
+        dialogs.settings_callback, F.message.chat.type.in_(GROUP_CHAT_TYPES | {ChatType.PRIVATE}),
+        F.data.startswith("settings:"),
     )
     dp.callback_query.register(
         dialogs.callback, F.message.chat.type.in_(GROUP_CHAT_TYPES | {ChatType.PRIVATE}), F.data,
@@ -459,7 +531,10 @@ async def run(settings):
                 BotCommand(command="help", description="Как скачать видео"),
             ])
             await bot.set_my_commands(
-                [BotCommand(command="dl", description="Скачать видео по ссылке")],
+                [
+                    BotCommand(command="dl", description="Скачать видео по ссылке"),
+                    BotCommand(command="settings", description="Настройки бота в группе"),
+                ],
                 scope=BotCommandScopeAllGroupChats(),
             )
             await dp.start_polling(bot, handle_signals=False, close_bot_session=False, handle_as_tasks=False)

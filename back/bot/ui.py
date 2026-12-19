@@ -18,8 +18,9 @@ HELP = (
     "<code>/dl@trueloaderbot ссылка</code> · скачать видео\n"
     "<code>/all@trueloaderbot ссылка</code> · выбрать качество или MP3\n\n"
     "⚙️ <b>Для админов</b>\n"
-    "<code>/dlon</code> включает скачивание по одиночным ссылкам. <code>/dloff</code> выключает. "
-    "Настройка доступна админам группы и videoloader.\n"
+    "В группе открой <code>/settings@trueloaderbot</code>. Админы группы и videoloader могут настроить "
+    "автоскачивание по ссылке, удаление сообщений и упоминание отправителя.\n"
+    "Админы videoloader управляют подписью бота через <code>/groups</code> в личке.\n"
     "При включённой приватности нужна админка группы, чтобы я видел обычные ссылки. "
     "Разреши <b>«Удаление сообщений»</b>, чтобы я убирал исходные команды и ссылки после появления карточки.\n\n"
     "🌐 <b>Поддерживаю</b>\n"
@@ -38,6 +39,18 @@ GROUP_PAGE_SIZE = 8
 def error(text: str) -> str:
     """Показывает ошибку обычным текстом и экранирует HTML."""
     return f"❌ {escape(str(text), quote=True)}"
+
+
+def media_caption(title: str | None, sender=None, *, show_signature: bool = True) -> str | None:
+    lines = []
+    if sender is not None:
+        name = f"@{sender.username}" if sender.username else sender.full_name[:60]
+        lines.append(f"От {escape(name)}")
+    if title and title.strip():
+        lines.append(f"<b>{escape(title.strip()[:300])}</b>")
+    if show_signature:
+        lines.append(f"\n{CAPTION}" if lines else CAPTION)
+    return "\n".join(lines) or None
 
 
 def formats(info: dict, limit=LIMIT) -> list[dict]:
@@ -116,11 +129,9 @@ def choices(items: list[dict], key: str) -> InlineKeyboardMarkup:
 def group_choices(groups, page: int, has_next: bool) -> InlineKeyboardMarkup:
     rows = []
     for group in groups:
-        state = "без подписи" if group.hide_caption else "с подписью"
-        next_state = int(not group.hide_caption)
         rows.append([InlineKeyboardButton(
-            text=f"{group.title[:42]} · {state}",
-            callback_data=f"groups:{page}:{group.chat_id}:{next_state}",
+            text=group.title[:60],
+            callback_data=f"groups:{page}:{group.chat_id}",
         )])
     navigation = []
     if page:
@@ -129,6 +140,27 @@ def group_choices(groups, page: int, has_next: bool) -> InlineKeyboardMarkup:
         navigation.append(InlineKeyboardButton(text="Дальше", callback_data=f"groups:{page + 1}"))
     if navigation:
         rows.append(navigation)
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def chat_settings_choices(chat, show_signature: bool | None = None) -> InlineKeyboardMarkup:
+    options = [
+        ("Автоскачивание", "auto_download", chat.auto_download),
+        ("Удалять исходное сообщение", "delete_source", chat.delete_source),
+        ("Упоминать отправителя", "show_sender", chat.show_sender),
+    ]
+    if show_signature is not None:
+        options.append(("Подпись бота", "signature", show_signature))
+
+    rows = []
+    for label, key, enabled in options:
+        state = "ВКЛ" if enabled else "ВЫКЛ"
+        rows.append([InlineKeyboardButton(
+            text=f"{label} · {state}",
+            callback_data=f"settings:{chat.chat_id}:{key}:{int(not enabled)}",
+        )])
+    if show_signature is not None:
+        rows.append([InlineKeyboardButton(text="К списку групп", callback_data="groups:0")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 

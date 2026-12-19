@@ -49,6 +49,8 @@ class ChatSettings(Base):
 
     chat_id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=False)
     auto_download: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    delete_source: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default="1")
+    show_sender: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default="1")
 
 
 class BotGroup(Base):
@@ -84,6 +86,10 @@ def create_bot_schema(connection: Connection) -> None:
     if not any(column["name"] == "group_id" for column in columns):
         # У старых скачиваний нет привязки к группе.
         connection.exec_driver_sql("ALTER TABLE download_requests ADD COLUMN group_id INTEGER REFERENCES bot_groups(chat_id)")
+    settings_columns = {column["name"] for column in inspect(connection).get_columns("chat_settings")}
+    for name in ("delete_source", "show_sender"):
+        if name not in settings_columns:
+            connection.exec_driver_sql(f"ALTER TABLE chat_settings ADD COLUMN {name} BOOLEAN NOT NULL DEFAULT 1")
 
 
 class Storage:
@@ -181,6 +187,10 @@ class Storage:
             )
             return list(result)
 
+    async def get_group(self, chat_id: int) -> BotGroup | None:
+        async with self._session() as session:
+            return await session.get(BotGroup, chat_id)
+
     async def group_hides_caption(self, chat_id: int) -> bool:
         async with self._session() as session:
             return bool(await session.scalar(select(BotGroup.hide_caption).where(BotGroup.chat_id == chat_id)))
@@ -197,12 +207,19 @@ class Storage:
         async with self._session() as session:
             return bool(await session.scalar(select(ChatSettings.auto_download).where(ChatSettings.chat_id == chat_id)))
 
-    async def set_auto_download(self, chat_id: int, enabled: bool) -> None:
+    async def get_chat_settings(self, chat_id: int) -> ChatSettings:
         async with self._session() as session:
-            statement = insert(ChatSettings).values(chat_id=chat_id, auto_download=enabled)
+            row = await session.get(ChatSettings, chat_id)
+            return row or ChatSettings(chat_id=chat_id, auto_download=False, delete_source=True, show_sender=True)
+
+    async def set_chat_setting(self, chat_id: int, setting: str, enabled: bool) -> None:
+        if setting not in {"auto_download", "delete_source", "show_sender"}:
+            raise ValueError("Invalid group setting")
+        async with self._session() as session:
+            statement = insert(ChatSettings).values(chat_id=chat_id, **{setting: enabled})
             await session.execute(statement.on_conflict_do_update(
                 index_elements=[ChatSettings.chat_id],
-                set_={"auto_download": statement.excluded.auto_download},
+                set_={setting: enabled},
             ))
             await session.commit()
 

@@ -1,5 +1,7 @@
 import unittest
 
+from aiogram.types import User
+
 from bot import ui
 
 
@@ -70,6 +72,12 @@ class BotUiTests(unittest.TestCase):
         item = {"kind": "video", "size_bytes": ui.CLOUD_LIMIT + 1}
         self.assertEqual(ui.formats({"formats": [item]}, ui.CLOUD_LIMIT), [])
         self.assertEqual(ui.formats({"formats": [item]}), [item])
+
+    def test_media_caption_omits_missing_title_and_optional_lines(self):
+        sender = User(id=42, is_bot=False, first_name="Имя", username="tester")
+        self.assertEqual(ui.media_caption("<Клип>", sender), "От @tester\n<b>&lt;Клип&gt;</b>\n\n" + ui.CAPTION)
+        self.assertEqual(ui.media_caption(None, sender, show_signature=False), "От @tester")
+        self.assertIsNone(ui.media_caption(" ", show_signature=False))
 
     def test_card_escapes_html_and_stays_within_caption_limit(self):
         result = ui.card({"title": "<Видео>", "uploader": "Автор & друг"})

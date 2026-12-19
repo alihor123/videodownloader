@@ -307,7 +307,8 @@ def main():
             emit_source(info)
         view_count = info.get("view_count")
         duration = info.get("duration")
-        emit("result", data={"title": info.get("title", "Видео"), "thumbnail": info.get("thumbnail"),
+        title = info.get("title") or (None if payload.get("include_sizes") else "Видео")
+        emit("result", data={"title": title, "thumbnail": info.get("thumbnail"),
                              "uploader": info.get("uploader") or "Неизвестный автор",
                              "duration": format_duration(duration) if duration else None,
                              "views": format_views(view_count) if view_count is not None else None,

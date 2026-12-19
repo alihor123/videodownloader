@@ -138,17 +138,42 @@ class StorageTests(unittest.IsolatedAsyncioTestCase):
     async def test_group_auto_download_is_opt_in_persistent_and_per_chat(self):
         chat_id = -1001234567890
         self.assertFalse(await self.storage.auto_download_enabled(chat_id))
-        await self.storage.set_auto_download(chat_id, True)
+        await self.storage.set_chat_setting(chat_id, "auto_download", True)
         await self.storage.close()
         await self.storage.open()
         self.assertTrue(await self.storage.auto_download_enabled(chat_id))
         self.assertFalse(await self.storage.auto_download_enabled(chat_id - 1))
-        await self.storage.set_auto_download(chat_id, False)
+        await self.storage.set_chat_setting(chat_id, "auto_download", False)
         self.assertFalse(await self.storage.auto_download_enabled(chat_id))
+
+    async def test_chat_settings_keep_old_autodownload_and_apply_new_defaults(self):
+        path = Path(self.temp_dir.name) / "legacy-settings.sqlite3"
+        with closing(sqlite3.connect(path)) as old:
+            old.executescript("""
+                CREATE TABLE chat_settings (chat_id INTEGER PRIMARY KEY, auto_download BOOLEAN NOT NULL);
+                INSERT INTO chat_settings VALUES (-100, 1);
+            """)
+        storage = Storage(path, owner_id=100)
+        try:
+            await storage.open()
+            settings = await storage.get_chat_settings(-100)
+            self.assertTrue(settings.auto_download)
+            self.assertTrue(settings.delete_source)
+            self.assertTrue(settings.show_sender)
+            await storage.set_chat_setting(-100, "show_sender", False)
+            await storage.set_chat_setting(-100, "delete_source", False)
+            await storage.close()
+            await storage.open()
+            settings = await storage.get_chat_settings(-100)
+            self.assertTrue(settings.auto_download)
+            self.assertFalse(settings.delete_source)
+            self.assertFalse(settings.show_sender)
+        finally:
+            await storage.close()
 
     async def test_group_caption_settings_survive_reopen(self):
         chat_id = -1001234567890
-        await self.storage.set_auto_download(chat_id, True)
+        await self.storage.set_chat_setting(chat_id, "auto_download", True)
         self.assertEqual(await self.storage.list_groups(0, 9), [])
         await self.storage.remember_group(chat_id, "Тестовая группа")
         self.assertFalse(await self.storage.group_hides_caption(chat_id))
