@@ -12,7 +12,7 @@ HELP = (
     "Пришли ссылку на видео.\n"
     "Хочешь выбрать качество или скачать MP3? Отправь <code>all ссылка</code> "
     "или нажми «Выбрать качество» во время загрузки.\n"
-    "<i>Instagram, TikTok и VK Клипы могу скачать сразу, даже если размер неизвестен.</i>\n\n"
+    "<i>Instagram, TikTok, VK Клипы и X могу скачать сразу, даже если размер неизвестен.</i>\n\n"
     "👥 <b>В группе</b>\n"
     '<a href="https://t.me/trueloaderbot?startgroup=true">Добавь меня в группу</a> и отправь команду.\n'
     "<code>/dl@trueloaderbot ссылка</code> · скачать видео\n"
@@ -32,7 +32,8 @@ CAPTION = "Скачано с помощью @trueloaderbot"
 LIMIT = 2000 * 1024 * 1024
 CLOUD_LIMIT = 50 * 1024 * 1024
 AUTO_LIMIT = 50 * 1024 * 1024
-AUTO_UNKNOWN_SIZE = {"instagram", "tiktok"}
+AUTO_UNKNOWN_SIZE_PLATFORMS = {"instagram", "tiktok", "twitter"}
+AUTO_UNKNOWN_SIZE_LINKS = {"vk": is_vk_clip}
 GROUP_PAGE_SIZE = 8
 
 
@@ -87,6 +88,13 @@ def formats(info: dict, limit=LIMIT) -> list[dict]:
     return result
 
 
+def allows_unknown_size(platform: str | None, url: str) -> bool:
+    if platform in AUTO_UNKNOWN_SIZE_PLATFORMS:
+        return True
+    matches_link = AUTO_UNKNOWN_SIZE_LINKS.get(platform)
+    return matches_link is not None and matches_link(url)
+
+
 def automatic_index(items: list[dict], platform: str | None = None, url: str = "") -> int | None:
     """Сначала выбираем качество, потом проверяем размер именно этого варианта."""
     candidates = []
@@ -100,8 +108,7 @@ def automatic_index(items: list[dict], platform: str | None = None, url: str = "
     _, _, index = max(candidates)
     size = items[index]["size_bytes"]
     if size == 0:
-        allow_unknown = platform in AUTO_UNKNOWN_SIZE or (platform == "vk" and is_vk_clip(url))
-        return index if allow_unknown else None
+        return index if allows_unknown_size(platform, url) else None
     return index if 0 < size <= AUTO_LIMIT else None
 
 

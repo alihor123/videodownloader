@@ -39,14 +39,15 @@ class BotUiTests(unittest.TestCase):
             dict(video, kind="audio"), {"kind": "video", "label": "720p"},
         ]))
 
-    def test_unknown_size_is_automatic_for_instagram_and_tiktok(self):
+    def test_unknown_size_is_automatic_for_supported_short_video_platforms(self):
         item = {"kind": "video", "short_side": 540, "size_bytes": 0}
         self.assertEqual(ui.AUTO_LIMIT, 50 * 1024 * 1024)
-        for platform in ("instagram", "tiktok"):
+        for platform in ("instagram", "tiktok", "twitter"):
             self.assertEqual(ui.automatic_index([item], platform), 0)
             self.assertIsNone(ui.automatic_index([dict(item, short_side=721)], platform))
             self.assertIsNone(ui.automatic_index([dict(item, size_bytes=ui.AUTO_LIMIT + 1)], platform))
-        self.assertIsNone(ui.automatic_index([item], "youtube"))
+        for platform in ("youtube", "rutube", None):
+            self.assertIsNone(ui.automatic_index([item], platform))
 
     def test_vk_unknown_size_autodownload_requires_a_clip_link(self):
         item = {"kind": "video", "short_side": 540, "size_bytes": 0}
