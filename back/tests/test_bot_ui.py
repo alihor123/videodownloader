@@ -79,6 +79,16 @@ class BotUiTests(unittest.TestCase):
         self.assertEqual(ui.media_caption(None, sender, show_signature=False), "От @tester")
         self.assertIsNone(ui.media_caption(" ", show_signature=False))
 
+    def test_media_caption_links_to_original_after_sender(self):
+        sender = User(id=42, is_bot=False, first_name="Имя", username="tester")
+        url = 'https://youtu.be/example?x=1&y="2"'
+        link = '<a href="https://youtu.be/example?x=1&amp;y=&quot;2&quot;">Открыть оригинал</a>'
+        self.assertEqual(
+            ui.media_caption("Клип", sender, source_url=url),
+            f"<b>Клип</b>\n\nОт @tester\n{link}\n\n{ui.CAPTION}",
+        )
+        self.assertEqual(ui.media_caption(None, source_url=url, show_signature=False), link)
+
     def test_card_escapes_html_and_stays_within_caption_limit(self):
         result = ui.card({"title": "<Видео>", "uploader": "Автор & друг"})
 

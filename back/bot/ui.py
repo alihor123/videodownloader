@@ -41,13 +41,20 @@ def error(text: str) -> str:
     return f"❌ {escape(str(text), quote=True)}"
 
 
-def media_caption(title: str | None, sender=None, *, show_signature: bool = True) -> str | None:
+def media_caption(
+    title: str | None, sender=None, *, source_url: str | None = None, show_signature: bool = True,
+) -> str | None:
     lines = []
     if title and title.strip():
         lines.append(f"<b>{escape(title.strip()[:300])}</b>")
+    source_lines = []
     if sender is not None:
         name = f"@{sender.username}" if sender.username else sender.full_name[:60]
-        lines.append(f"От {escape(name)}")
+        source_lines.append(f"От {escape(name)}")
+    if source_url:
+        source_lines.append(f'<a href="{escape(source_url, quote=True)}">Открыть оригинал</a>')
+    if source_lines:
+        lines.append("\n".join(source_lines))
     if show_signature:
         lines.append(CAPTION)
     return "\n\n".join(lines) or None

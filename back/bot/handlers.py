@@ -158,7 +158,9 @@ class Job:
                     if (await db.get_chat_settings(group_id)).show_sender:
                         sender = self.message.from_user
                     show_signature = not await db.group_hides_caption(group_id)
-                caption = ui.media_caption(self.info.get("title"), sender, show_signature=show_signature)
+                caption = ui.media_caption(
+                    self.info.get("title"), sender, source_url=self.url, show_signature=show_signature,
+                )
                 await self.deliver(path, item, settings.telegram_cloud_mode, caption)
                 result = "sent"
             finally:
