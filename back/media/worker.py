@@ -1,9 +1,11 @@
 """Один процесс на операцию. Общение с backend — JSON-строки через stdin/stdout."""
 import json
 import mimetypes
+import re
 import sys
 import time
 from pathlib import Path
+from urllib.parse import urljoin, urlsplit
 
 import httpx
 
@@ -18,6 +20,9 @@ from media.ytdlp import (
 )
 
 platform_id = None
+INSTAGRAM_SHARE_PATH = re.compile(r"/share/(?:(?:p|reels?)/)?[A-Za-z0-9_-]+/?")
+INSTAGRAM_VIDEO_PATH = re.compile(r"/(?:[A-Za-z0-9_.]+/)?(?:p|reels?|tv)/[A-Za-z0-9_-]+/?")
+INSTAGRAM_SHARE_ERROR = "Не удалось открыть короткую ссылку Instagram. Пришлите прямую ссылку на ролик."
 
 
 def emit(kind, **values):
@@ -44,6 +49,8 @@ class Logger:
 def get_user_error(error, platform_id):
     """Не отдаём пользователю технические тексты yt-dlp и платформ."""
     reason = str(error).lower()
+    if platform_id == "instagram" and str(error) == INSTAGRAM_SHARE_ERROR:
+        return INSTAGRAM_SHARE_ERROR
     if any(phrase in reason for phrase in (
         "age-restricted", "age restricted", "confirm your age", "age verification",
     )):
@@ -148,6 +155,42 @@ def probe_fast_source(url, headers, source_address="0.0.0.0", proxy_url=None, ra
                 return bool(next(response.iter_bytes(64 * 1024), b""))
     except (httpx.HTTPError, OSError):
         return False
+
+
+def resolve_instagram_share_url(url, source_address, proxy_url):
+    """Раскрывает только ссылки Instagram /share/ перед передачей в yt-dlp."""
+    parsed = urlsplit(url)
+    hosts = {"instagram.com", "www.instagram.com"}
+    if parsed.hostname not in hosts or not INSTAGRAM_SHARE_PATH.fullmatch(parsed.path):
+        return url
+
+    url = f"https://www.instagram.com{parsed.path}"
+    if parsed.query:
+        url += f"?{parsed.query}"
+    transport = httpx.HTTPTransport(local_address=source_address, proxy=proxy_url)
+    with httpx.Client(
+        transport=transport, timeout=8, follow_redirects=False, trust_env=False,
+    ) as client:
+        for _ in range(3):
+            with client.stream("GET", url, headers={"User-Agent": "Mozilla/5.0"}) as response:
+                if not response.has_redirect_location:
+                    break
+                url = urljoin(url, response.headers["Location"])
+
+            # Проверяем каждый адрес до следующего запроса.
+            try:
+                target = urlsplit(url)
+                allowed = (target.scheme == "https" and target.netloc.lower() in hosts)
+            except ValueError:
+                break
+            if not allowed:
+                break
+            if INSTAGRAM_SHARE_PATH.fullmatch(target.path):
+                continue
+            if INSTAGRAM_VIDEO_PATH.fullmatch(target.path):
+                return url
+            break
+    raise ValueError(INSTAGRAM_SHARE_ERROR)
 
 
 def get_download_track(data, current_file, current_track):
@@ -282,6 +325,8 @@ def main():
         if source := payload.get("source"):
             info = source if payload["mode"] == "fast" else download_from_info(source, opts)
         else:
+            if platform_id == "instagram":
+                source_url = resolve_instagram_share_url(source_url, source_address, proxy_url)
             info = extract_info(source_url, opts, download=payload["mode"] == "download")
     except DownloadError as error:
         if payload.get("source"):

@@ -20,7 +20,7 @@ from media.formats import build_format_list, format_duration, format_filesize, g
 import process_tree
 from media.worker import (
     get_download_progress, get_platform_cookie_file, get_proxy_error_kind, get_user_error,
-    is_proxy_or_ip_error, probe_fast_source, should_retry_without_youtube_cookies,
+    is_proxy_or_ip_error, probe_fast_source, resolve_instagram_share_url, should_retry_without_youtube_cookies,
 )
 from media.ytdlp import get_download_ydl_opts, get_info_ydl_opts
 
@@ -287,6 +287,31 @@ class PlatformsTest(unittest.TestCase):
             normalize_platform_url(url, detect_platform(url)),
             "https://rutube.ru/video/2f18c8153e2b589a2f895e81b400137e/",
         )
+
+    def test_instagram_share_resolves_to_video_without_fetching_the_post(self):
+        requests = []
+
+        def redirect(request):
+            requests.append(str(request.url))
+            return httpx.Response(302, headers={"Location": "/reel/Df-IxnyR1y5/?igsh=example"})
+
+        with patch("media.worker.httpx.HTTPTransport", return_value=httpx.MockTransport(redirect)):
+            url = resolve_instagram_share_url("https://www.instagram.com/share/FVeP83iow", "0.0.0.0", None)
+            self.assertEqual(url, "https://www.instagram.com/reel/Df-IxnyR1y5/?igsh=example")
+            self.assertEqual(resolve_instagram_share_url(url, "0.0.0.0", None), url)
+        self.assertEqual(requests, ["https://www.instagram.com/share/FVeP83iow"])
+
+    def test_instagram_share_rejects_redirect_outside_instagram(self):
+        requests = []
+
+        def redirect(request):
+            requests.append(request.url.host)
+            return httpx.Response(302, headers={"Location": "https://example.com/reel/Df-IxnyR1y5/"})
+
+        with patch("media.worker.httpx.HTTPTransport", return_value=httpx.MockTransport(redirect)):
+            with self.assertRaisesRegex(ValueError, "короткую ссылку Instagram"):
+                resolve_instagram_share_url("https://www.instagram.com/share/FVeP83iow", "0.0.0.0", None)
+        self.assertEqual(requests, ["www.instagram.com"])
 
     def test_age_restriction_has_a_clear_message(self):
         """Проверяет понятное сообщение о возрастном ограничении видео."""
