@@ -17,7 +17,7 @@ export interface Platform {
 
 export interface MediaFormat {
   height: number
-  kind: 'video' | 'audio' | 'video_only'
+  kind: 'video' | 'audio' | 'video_only' | 'animation'
   label: string
   ext: 'mp4' | 'mp3' | 'webm'
   size: string | null

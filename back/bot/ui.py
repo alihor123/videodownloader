@@ -75,7 +75,7 @@ def formats(info: dict, limit=LIMIT) -> list[dict]:
     """Возвращает доступные аудио- и видеоформаты в пределах лимита."""
     result = []
     for item in info.get("formats", []):
-        if item.get("kind") not in {"audio", "video"}:
+        if item.get("kind") not in {"audio", "video", "animation"}:
             continue
         size_bytes = item.get("size_bytes") or 0
         try:
@@ -102,10 +102,12 @@ def automatic_index(items: list[dict], platform: str | None = None, url: str = "
         resolution = item.get("short_side") or 0
         if item["kind"] == "video" and 360 <= resolution <= 720:
             candidates.append((bool(item.get("fast")), resolution, index))
-    if not candidates:
-        return None
-
-    _, _, index = max(candidates)
+    if candidates:
+        _, _, index = max(candidates)
+    else:
+        index = next((index for index, item in enumerate(items) if item["kind"] == "animation"), None)
+        if index is None:
+            return None
     size = items[index]["size_bytes"]
     if size == 0:
         return index if allows_unknown_size(platform, url) else None

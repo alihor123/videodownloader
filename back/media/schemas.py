@@ -19,7 +19,7 @@ class DownloadFormat(BaseModel):
     """Параметры выбранного качества, типа медиа и режима скачивания."""
     height: int = Field(ge=1, le=4320)
     fast: bool = False
-    kind: Literal["video", "audio", "video_only"] = "video"
+    kind: Literal["video", "audio", "video_only", "animation"] = "video"
 
 
 class DownloadRequest(MediaRequest):

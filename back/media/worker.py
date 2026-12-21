@@ -280,7 +280,7 @@ def main():
                 emit("progress", stage=stage, progress=progress)
 
     kind = payload.get("kind", "video")
-    if kind not in {"video", "audio", "video_only"}:
+    if kind not in {"video", "audio", "video_only", "animation"}:
         raise ValueError("Некорректный тип медиаформата")
     if payload["mode"] in {"info", "fast"}:
         opts = get_info_ydl_opts()

@@ -16,7 +16,8 @@ from aiogram.exceptions import TelegramAPIError, TelegramBadRequest, TelegramRet
 from aiogram.filters import Command, CommandObject
 from aiogram.types import (
     BotCommand, BotCommandScopeAllGroupChats, CallbackQuery, FSInputFile,
-    InputMediaAudio, InputMediaDocument, InputMediaPhoto, InputMediaVideo, LinkPreviewOptions, Message, User,
+    InputMediaAnimation, InputMediaAudio, InputMediaDocument, InputMediaPhoto, InputMediaVideo,
+    LinkPreviewOptions, Message, User,
 )
 
 from fastapi import HTTPException
@@ -130,6 +131,8 @@ class Job:
         if item["kind"] == "audio":
             title = self.info.get("title")
             result = InputMediaAudio(title=title[:128] if title else None, **options)
+        elif item["kind"] == "animation":
+            result = InputMediaAnimation(**options)
         elif path.suffix == ".mp4":
             result = InputMediaVideo(supports_streaming=True, **options)
         else:

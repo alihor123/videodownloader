@@ -6,6 +6,7 @@ import urllib.parse
 STANDARD_HEIGHTS = (144, 240, 360, 480, 720, 1080, 1440, 2160)
 MAX_AUDIO_BITRATE = 512
 QUALITY_MARKER_RE = re.compile(r"(?:^|_)(\d{3,4})p(?:_|$)")
+TWITTER_GIF_URL = re.compile(r"https://video\.twimg\.com/tweet_video/[A-Za-z0-9_-]+\.mp4(?:\?.*)?")
 
 
 def get_filesize(format_data):
@@ -47,6 +48,19 @@ def is_direct_stream(item):
             and item["url"].startswith(("http://", "https://")))
 
 
+def is_twitter_animation(item):
+    """X выдаёт GIF как отдельный MP4, иногда без указания дорожек и разрешения."""
+    return (
+        item.get("ext") == "mp4" and not item.get("has_drm")
+        and TWITTER_GIF_URL.fullmatch(item.get("url") or "") is not None
+        and is_direct_stream(item)
+    )
+
+
+def select_animation(formats):
+    return max(filter(is_twitter_animation, formats), key=get_filesize, default=None)
+
+
 def video_only_priority(item):
     """Предпочитаем прямую передачу, затем совместимый MP4 с H.264."""
     return (is_direct_stream(item), item["ext"] == "mp4", item["vcodec"].startswith("avc"),
@@ -67,6 +81,8 @@ def get_fast_format_heights(info):
 
 def select_fast_format(info, height, kind="video"):
     """Передаёт один готовый поток с нужным составом дорожек и точной высотой."""
+    if kind == "animation":
+        return select_animation(info.get("formats", []))
     if kind == "video_only":
         item = select_video_only(info.get("formats", []), height)
         return item if item and is_direct_stream(item) else None
@@ -197,9 +213,10 @@ def get_download_format(height, kind="video"):
     """Формирует селектор yt-dlp с запасными вариантами для выбранного качества."""
     if kind == "audio":
         return f"bestaudio[abr<={height}]/bestaudio"
-    if kind == "video_only":
+    if kind in {"animation", "video_only"}:
         def select(context):
-            item = select_video_only(context["formats"], height)
+            formats = context["formats"]
+            item = select_animation(formats) if kind == "animation" else select_video_only(formats, height)
             if item:
                 yield item
 
@@ -222,6 +239,8 @@ def build_format_list(info, extra_fast_heights=(), *, include_video_only=False, 
     max_audio_size = 0
 
     for format_data in info.get("formats", []):
+        if is_twitter_animation(format_data):
+            continue
         if has_video_stream(format_data):
             selector_height = format_data.get("height")
             display_height = get_display_height(format_data)
@@ -248,6 +267,11 @@ def build_format_list(info, extra_fast_heights=(), *, include_video_only=False, 
                 audio_by_quality[quality] = format_data
 
     formats = []
+    if animation := select_animation(info.get("formats", [])):
+        size = get_filesize(animation)
+        # У GIF одно исходное качество. API требует числовую высоту даже без размеров кадра.
+        formats.append({"height": animation.get("height") or 1, "kind": "animation", "label": "GIF",
+                        "ext": "mp4", "size": format_filesize(size), "size_bytes": int(size), "fast": True})
     for display_height in sorted(video_by_quality):
         media_format = video_by_quality[display_height]
         selector_height = media_format["height"]
