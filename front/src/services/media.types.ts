@@ -19,7 +19,7 @@ export interface MediaFormat {
   height: number
   kind: 'video' | 'audio' | 'video_only' | 'animation' | 'gallery'
   label: string
-  ext: 'mp4' | 'mp3' | 'webm' | 'zip'
+  ext: 'mp4' | 'm4a' | 'webm' | 'zip'
   size: string | null
   fast: boolean
 }

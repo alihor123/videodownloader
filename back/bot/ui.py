@@ -11,12 +11,12 @@ HELP = (
     "🎬 <b>В личке</b>\n"
     "Пришли ссылку на видео или пост. Фото и видео соберу в альбом. "
     "Если у фотопоста доступна музыка, пришлю её отдельно.\n"
-    "Чтобы выбрать качество видео или скачать MP3, отправь <code>all ссылка</code> "
+    "Чтобы выбрать качество видео или скачать аудио, отправь <code>all ссылка</code> "
     "или нажми «Выбрать качество» во время загрузки.\n\n"
     "👥 <b>В группе</b>\n"
     '<a href="https://t.me/trueloaderbot?startgroup=true">Добавь меня в группу</a> и отправь команду.\n'
     "<code>/dl@trueloaderbot ссылка</code>: скачать видео или пост\n"
-    "<code>/all@trueloaderbot ссылка</code>: выбрать качество видео или MP3\n\n"
+    "<code>/all@trueloaderbot ссылка</code>: выбрать качество видео или скачать аудио\n\n"
     "⚙️ <b>Для админов группы</b>\n"
     "Открой <code>/settings@trueloaderbot</code>, чтобы настроить автоскачивание, "
     "удаление сообщений и упоминание отправителя.\n"
@@ -51,20 +51,11 @@ def media_caption(
     if title:
         lines.append(f"<b>{escape(title)}</b>")
     source_lines = []
-    sender_line = ""
     if sender is not None:
         name = f"@{sender.username}" if sender.username else sender.full_name[:60]
-        sender_line = f"От {name}"
-        source_lines.append(escape(sender_line))
+        source_lines.append(f"От {escape(name)}")
     if source_url:
-        # В подписи Telegram ограничивает видимый текст, поэтому сохраняем полный href.
-        other_text = f"{title}\n\n{sender_line}\n\n\n{CAPTION if show_signature else ''}"
-        available = 2 * 1024 - len(other_text.encode("utf-16-le"))
-        encoded_url = source_url.encode("utf-16-le")
-        label = source_url
-        if len(encoded_url) > available:
-            label = encoded_url[:available - 2].decode("utf-16-le", errors="ignore") + "…"
-        source_lines.append(f'<a href="{escape(source_url, quote=True)}">{escape(label)}</a>')
+        source_lines.append(f'<a href="{escape(source_url, quote=True)}">Источник</a>')
     if source_lines:
         lines.append("\n".join(source_lines))
     if show_signature:
@@ -138,7 +129,7 @@ def card(info: dict) -> str:
 def format_label(item: dict) -> str:
     label = item.get("label") or "Качество"
     if item["kind"] == "audio":
-        label = label.replace("Audio", "MP3")
+        label = label.replace("Audio", "M4A")
     if item.get("size"):
         size = item["size"].replace(" GB", " ГБ").replace(" MB", " МБ")
         size = size.replace(" KB", " КБ").replace(" B", " Б")

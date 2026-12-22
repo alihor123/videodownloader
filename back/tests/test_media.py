@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock, Mock, patch
 from uuid import UUID, uuid4
 
 import httpx
+import yt_dlp
 from fastapi import HTTPException
 
 from app import app
@@ -16,7 +17,7 @@ from config import BASE_DIR, settings
 from media.router import InfoRequest, ManagedFastResponse, ManagedFileResponse, get_info
 from media import tasks as manager
 from media.platforms import detect_platform, normalize_platform_url
-from media.formats import build_format_list, format_duration, format_filesize, get_display_title, select_fast_format
+from media.formats import build_format_list, format_duration, format_filesize, get_display_title, get_output_ext, select_fast_format
 import process_tree
 from media.worker import (
     get_download_progress, get_platform_cookie_file, get_proxy_error_kind, get_user_error,
@@ -131,6 +132,21 @@ class PlatformsTest(unittest.TestCase):
         for source in ([video, dict(audio, filesize=10)], [dict(video, filesize=100), audio]):
             item = build_format_list({"formats": source}, include_sizes=True)[0]
             self.assertEqual(item["size_bytes"], 0)
+
+    def test_audio_prefers_m4a_within_the_selected_quality(self):
+        source = [
+            {"format_id": "139", "ext": "m4a", "acodec": "aac", "vcodec": "none", "abr": 49, "filesize": 1000},
+            {"format_id": "140", "ext": "m4a", "acodec": "aac", "vcodec": "none", "abr": 129.2, "filesize": 2000},
+            {"format_id": "251", "ext": "webm", "acodec": "opus", "vcodec": "none", "abr": 145, "filesize": 3000},
+        ]
+        self.assertEqual(get_output_ext(129, "audio"), "m4a")
+        for streams, expected in ((source, "140"), ([source[0], source[2]], "251")):
+            item = build_format_list({"formats": streams})[-1]
+            self.assertEqual((item["label"], item["ext"]), ("Audio Medium", "m4a"))
+            options = get_download_ydl_opts(item["height"], item["ext"], "output.%(ext)s", None, "audio")
+            with yt_dlp.YoutubeDL({"quiet": True}) as ydl:
+                select = ydl.build_format_selector(options["format"])
+                self.assertEqual([fmt["format_id"] for fmt in select({"formats": streams})], [expected])
 
     def test_portrait_formats_do_not_round_540p_to_a_second_720p(self):
         """Проверяет отдельные подписи качества 540p и 720p у вертикальных форматов."""

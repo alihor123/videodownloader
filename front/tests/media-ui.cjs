@@ -42,7 +42,7 @@ async function main() {
     platform: 'vk', platform_name: 'VK Видео', url: 'https://vk.com/video-1_2',
     formats: [
       { height: 720, kind: 'video', label: '720p', ext: 'mp4', size: '~2 MB', fast: false },
-      { height: 128, kind: 'audio', label: 'Audio Medium', ext: 'mp3', size: '~1 MB', fast: false },
+      { height: 128, kind: 'audio', label: 'Audio Medium', ext: 'm4a', size: '~1 MB', fast: false },
       { height: 720, kind: 'video_only', label: '720p', ext: 'mp4', size: '~1 MB', fast: true },
     ] }
   await page.unroute('**/api/**')

@@ -7,6 +7,8 @@ from media.platforms import is_vk_clip
 
 STANDARD_HEIGHTS = (144, 240, 360, 480, 720, 1080, 1440, 2160)
 MAX_AUDIO_BITRATE = 512
+AUDIO_LOW_MAX = 96
+AUDIO_MEDIUM_MAX = 160
 QUALITY_MARKER_RE = re.compile(r"(?:^|_)(\d{3,4})p(?:_|$)")
 TWITTER_GIF_URL = re.compile(r"https://video\.twimg\.com/tweet_video/[A-Za-z0-9_-]+\.mp4(?:\?.*)?")
 
@@ -161,9 +163,9 @@ def format_views(view_count):
 
 def format_audio_quality(bitrate):
     """Выбирает подпись качества аудио по его битрейту."""
-    if bitrate <= 96:
+    if bitrate <= AUDIO_LOW_MAX:
         return "Audio Low"
-    if bitrate <= 160:
+    if bitrate <= AUDIO_MEDIUM_MAX:
         return "Audio Medium"
     return "Audio High"
 
@@ -217,10 +219,10 @@ def get_audio_download_bitrate(height):
 
 
 def get_output_ext(height, kind="video"):
-    """Для видео без звука оставляем исходный контейнер."""
+    """Определяет контейнер готового файла."""
     if kind == "video_only":
         return None
-    return "mp3" if kind == "audio" else "mp4"
+    return "m4a" if kind == "audio" else "mp4"
 
 
 def get_video_height_range_filter(height):
@@ -235,7 +237,12 @@ def get_video_height_range_filter(height):
 def get_download_format(height, kind="video"):
     """Формирует селектор yt-dlp с запасными вариантами для выбранного качества."""
     if kind == "audio":
-        return f"bestaudio[abr<={height}]/bestaudio"
+        bitrate = int(height)
+        lower = max((limit + 0.5 for limit in (AUDIO_LOW_MAX, AUDIO_MEDIUM_MAX) if bitrate > limit), default=0)
+        # Битрейт в меню округлён. Предпочитаем исходный M4A в выбранном качестве.
+        upper_filter = f"[abr<={bitrate + 0.5}]"
+        native = f"bestaudio[ext=m4a][abr>{lower}]{upper_filter}"
+        return f"{native}/bestaudio{upper_filter}/bestaudio[ext=m4a]/bestaudio"
     if kind in {"animation", "video_only"}:
         def select(context):
             formats = context["formats"]
@@ -251,6 +258,11 @@ def get_download_format(height, kind="video"):
         f"bestvideo[height<={height}]+bestaudio/"
         f"best[height<={height}]"
     )
+
+
+def audio_format_priority(item):
+    """Предпочитает дорожку, которую можно сохранить без перекодирования."""
+    return (item.get("ext") == "m4a", item.get("abr") or 0, get_filesize(item))
 
 
 def build_format_list(info, extra_fast_heights=(), *, include_video_only=False, include_sizes=False):
@@ -286,7 +298,7 @@ def build_format_list(info, extra_fast_heights=(), *, include_video_only=False, 
                 continue
             quality = format_audio_quality(bitrate)
             previous = audio_by_quality.get(quality)
-            if previous is None or (format_data.get("abr") or 0, get_filesize(format_data)) > (previous.get("abr") or 0, get_filesize(previous)):
+            if previous is None or audio_format_priority(format_data) > audio_format_priority(previous):
                 audio_by_quality[quality] = format_data
 
     formats = []
@@ -312,7 +324,7 @@ def build_format_list(info, extra_fast_heights=(), *, include_video_only=False, 
 
     for quality, media_format in sorted(audio_by_quality.items(), key=lambda item: get_audio_bitrate(item[1])):
         size = get_filesize(media_format)
-        formats.append({"height": get_audio_bitrate(media_format), "kind": "audio", "label": quality, "ext": "mp3",
+        formats.append({"height": get_audio_bitrate(media_format), "kind": "audio", "label": quality, "ext": "m4a",
                         "size": format_filesize(size), "size_bytes": int(size or 0), "fast": False})
 
     for display_height, item in sorted(silent_by_quality.items()):

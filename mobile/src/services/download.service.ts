@@ -133,6 +133,7 @@ function getFileName(disposition: string | undefined, task: MediaTask, format: M
 }
 
 function getMimeType(format: MediaFormat): string {
+  if (format.ext === 'm4a') return 'audio/mp4'
   return format.ext === 'mp3' ? 'audio/mpeg' : 'video/mp4'
 }
 

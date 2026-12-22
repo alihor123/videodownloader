@@ -88,22 +88,18 @@ class BotUiTests(unittest.TestCase):
     def test_media_caption_links_to_original_after_sender(self):
         sender = User(id=42, is_bot=False, first_name="Имя", username="tester")
         url = 'https://youtu.be/example?x=1&y="2"'
-        link = '<a href="https://youtu.be/example?x=1&amp;y=&quot;2&quot;">https://youtu.be/example?x=1&amp;y=&quot;2&quot;</a>'
+        link = '<a href="https://youtu.be/example?x=1&amp;y=&quot;2&quot;">Источник</a>'
         self.assertEqual(
             ui.media_caption("Клип", sender, source_url=url),
             f"<b>Клип</b>\n\nОт @tester\n{link}\n\n{ui.CAPTION}",
         )
         self.assertEqual(ui.media_caption(None, source_url=url, show_signature=False), link)
 
-    def test_long_original_url_keeps_full_target_and_fits_caption(self):
+    def test_long_original_url_keeps_full_target(self):
         title = "🎬" * 300
         url = "https://youtu.be/example?" + "x" * 1300
         caption = ui.media_caption(title, source_url=url, show_signature=False)
-        prefix = f'<b>{title}</b>\n\n<a href="{url}">'
-        self.assertTrue(caption.startswith(prefix))
-        self.assertTrue(caption.endswith("…</a>"))
-        visible_link = caption.removeprefix(prefix).removesuffix("</a>")
-        self.assertLessEqual(len((title + "\n\n" + visible_link).encode("utf-16-le")) // 2, 1024)
+        self.assertEqual(caption, f'<b>{title}</b>\n\n<a href="{url}">Источник</a>')
 
     def test_card_escapes_html_and_stays_within_caption_limit(self):
         result = ui.card({"title": "<Видео>", "uploader": "Автор & друг"})
@@ -126,7 +122,7 @@ class BotUiTests(unittest.TestCase):
 
         self.assertEqual(first.text, "360p (~22 МБ) │ Fast")
         self.assertEqual(first.callback_data, "pick:abc:0")
-        self.assertEqual("MP3 High", second.text)
+        self.assertEqual("M4A High", second.text)
 
     def test_cancel_replace_and_retry_callbacks(self):
         self.assertEqual(ui.cancel("abc").inline_keyboard[0][0].style, "danger")

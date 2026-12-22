@@ -11,7 +11,7 @@ export interface MediaFormat {
   height: number
   kind: 'video' | 'audio'
   label: string
-  ext: 'mp4' | 'mp3'
+  ext: 'mp4' | 'm4a' | 'mp3'
   size: string | null
   fast: boolean
 }

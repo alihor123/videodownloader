@@ -57,7 +57,7 @@ class TelegramTests(unittest.IsolatedAsyncioTestCase):
                 message.from_user.id = 42
                 message.chat.type = "supergroup" if hidden else "private"
                 message.chat.id = -100 if hidden else 42
-                item = {"kind": kind, "ext": "mp3" if kind == "audio" else "mp4", "height": 128, "fast": mode == "fast"}
+                item = {"kind": kind, "ext": "m4a" if kind == "audio" else "mp4", "height": 128, "fast": mode == "fast"}
                 job = Job(message, "https://youtu.be/uMDILUrRK-k", selected=0, items=[item])
                 job.status = AsyncMock()
                 job.info = {"platform": "youtube", "title": "Проверка"}
@@ -85,7 +85,7 @@ class TelegramTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(client.limit, ui.LIMIT)
                 media = job.status.edit_media.await_args.kwargs["media"]
                 self.assertEqual(media.type, kind)
-                original = f'<a href="{job.url}">{job.url}</a>'
+                original = f'<a href="{job.url}">Источник</a>'
                 self.assertEqual(
                     media.caption, f"<b>Проверка</b>\n\nОт @tester\n{original}" if hidden
                     else f"<b>Проверка</b>\n\n{original}\n\n{ui.CAPTION}",

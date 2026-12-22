@@ -133,7 +133,8 @@ class ManagedFileResponse(StreamingResponse):
         """Подготавливает поток локального файла и заголовки скачивания."""
         self.task = task
         self.finished = False
-        super().__init__(self.chunks(path), media_type=mimetypes.guess_type(path.name)[0] or "application/octet-stream",
+        media_type = "audio/mp4" if path.suffix == ".m4a" else mimetypes.guess_type(path.name)[0]
+        super().__init__(self.chunks(path), media_type=media_type or "application/octet-stream",
                          headers={"Content-Disposition": build_content_disposition(task.result["title"], path.suffix[1:]),
                                   "Content-Length": str(path.stat().st_size)})
 
@@ -286,7 +287,7 @@ async def telegram_info(body: InfoRequest, request: Request, user_id: str = Depe
 async def telegram_create_download(body: DownloadRequest, request: Request,
                                    user_id: str = Depends(require_telegram_user)):
     if body.format.kind == "video_only":
-        raise HTTPException(400, "В Telegram доступно только видео со звуком и MP3")
+        raise HTTPException(400, "В Telegram доступно только видео со звуком и аудио M4A")
     key = f"telegram:{user_id}"
     (fast_limiter if body.format.fast else download_limiter).check(key)
     task = create_download_task(body, request, key, user_id)
