@@ -249,14 +249,25 @@ def emit_source(info):
 
 
 def report_gallery(gallery, platform, payload):
+    assets = gallery["assets"]
+    if not assets:
+        if not gallery.get("text"):
+            raise GalleryError("Не удалось получить вложения из поста")
+        emit("result", data={
+            "title": None, "text": gallery["text"], "formats": [], "thumbnail": None,
+            "uploader": gallery.get("uploader"), "duration": None, "views": None,
+            "platform": platform["id"], "platform_name": platform["name"], "url": payload["url"],
+        })
+        return
     if payload.get("cache_source"):
         emit("source", data={"gallery": gallery})
-    assets = gallery["assets"]
     photos = [asset for asset in assets if asset["kind"] == "photo"]
-    video = len(assets) == 1 and not photos
+    video = len(assets) == 1 and assets[0]["kind"] == "video"
     label = "Вложения"
     if video:
         label = "Оригинал"
+    elif any(asset["kind"] == "audio" for asset in assets):
+        label = "Вложения с музыкой"
     elif len(photos) == len(assets):
         label = "Фото" if len(photos) == 1 else "Фотоальбом"
     emit("result", data={
@@ -280,6 +291,20 @@ def main():
     source_address = "0.0.0.0"
     proxy_url = payload.get("proxy")
     source_url = normalize_platform_url(payload["url"], platform)
+    source = payload.get("source") or {}
+    thread = None
+    if platform_id == "threads":
+        if source:
+            # В кэше обычного поста лежит галерея, у вложенного Reel уже есть форматы.
+            if source.get("formats") or source.get("gallery", {}).get("instagram_attachment"):
+                platform_id = "instagram"
+        else:
+            thread = extract_threads_post(source_url, proxy_url)
+            if not thread:
+                raise GalleryError("Не удалось получить вложения из поста")
+            if not thread["assets"] and thread.get("attachment_url"):
+                source_url = thread["attachment_url"]
+                platform_id = "instagram"
     last_progress_at = 0
     last_reported_progress = 0
     current_file = ""
@@ -328,7 +353,7 @@ def main():
     if platform["id"] != "youtube":
         for key in ("cookiefile", "extractor_args", "js_runtimes"):
             opts.pop(key, None)
-    cookie_file = get_platform_cookie_file(platform["id"])
+    cookie_file = get_platform_cookie_file(platform_id)
     if cookie_file and not (platform["id"] == "youtube" and payload["mode"] == "fast"):
         # CookieJar сохраняет файл при закрытии: используем копию задачи для любой платформы.
         import shutil
@@ -336,28 +361,46 @@ def main():
         shutil.copyfile(cookie_file, cookie_copy)
         opts["cookiefile"] = str(cookie_copy)
 
-    source = payload.get("source") or {}
     if not source and platform_id == "instagram":
         source_url = resolve_instagram_share_url(source_url, source_address, proxy_url)
 
     from yt_dlp.utils import DownloadError
 
+    def resolve_vk_video(url):
+        options = {**opts, "allowed_extractors": ["vk"], "format": "best/bestvideo+bestaudio"}
+        try:
+            info = extract_info(url, options)
+        except DownloadError:
+            return None
+        formats = [item for item in (info or {}).get("formats", [])
+                   if item.get("ext") == "mp4" and item.get("protocol") in {"http", "https"}
+                   and item.get("acodec") != "none" and item.get("vcodec") != "none"
+                   and is_gallery_asset_url(item.get("url"), "vk")]
+        suitable = [item for item in formats if 360 <= (item.get("height") or 0) <= 720]
+        best = max(suitable or formats, key=lambda item: item.get("height") or 0, default={})
+        if best:
+            return {"kind": "video", "url": best["url"], "headers": get_fast_headers(best)}
+
     def lookup_gallery():
         from gallery_dl.exception import GalleryDLException
         from requests.exceptions import RequestException
 
-        if platform_id == "instagram":
+        # gallery-dl отдаёт музыку фотопоста вместе с фотографиями.
+        try:
+            gallery = extract_gallery(source_url, platform_id, proxy_url, opts.get("cookiefile"), resolve_vk_video)
+        except (GalleryDLException, RequestException, KeyError, TypeError, ValueError):
+            gallery = None
+        if not gallery and platform_id == "instagram":
             raw_options = {**opts, "ignore_no_formats_error": True, "allowed_extractors": ["instagram"]}
             try:
                 raw = extract_info(source_url, raw_options, process=False)
             except DownloadError:
                 raw = None
-            if gallery := instagram_gallery(raw):
-                return gallery
-        try:
-            return extract_gallery(source_url, platform_id, proxy_url, opts.get("cookiefile"))
-        except (GalleryDLException, RequestException):
-            return None
+            gallery = instagram_gallery(raw)
+        if gallery and thread:
+            gallery["instagram_attachment"] = True
+            gallery["title"] = thread.get("title") or gallery["title"]
+        return gallery
 
     def try_gallery():
         gallery = lookup_gallery()
@@ -366,10 +409,11 @@ def main():
         report_gallery(gallery, platform, payload)
         return True
 
-    if platform_id == "threads" or kind == "gallery":
+    if (platform_id == "threads" or kind == "gallery" or
+            (platform_id == "vk" and is_photo_post(source_url, platform_id) and payload["mode"] == "download")):
         gallery = source.get("gallery")
         if not gallery:
-            gallery = extract_threads_post(source_url, proxy_url) if platform_id == "threads" else lookup_gallery()
+            gallery = thread if platform_id == "threads" else lookup_gallery()
         if not gallery:
             raise GalleryError("Не удалось получить вложения из поста")
         assets = gallery["assets"]
@@ -383,14 +427,15 @@ def main():
             raise GalleryError("Выберите формат, который доступен для этого поста")
         fallback_title = "Видео" if video else "Фото"
         title = get_safe_title({"title": (gallery["title"] or fallback_title)[:80]}).strip(" .") or fallback_title
-        output = Path(payload["directory"]) / ("output.mp4" if video else "output.zip")
+        telegram = payload.get("include_sizes", False)
+        output = Path(payload["directory"]) / ("output.mp4" if video else "album" if telegram else "output.zip")
         if video:
             with httpx.Client(proxy=proxy_url, timeout=15, follow_redirects=False, trust_env=False) as client:
                 download_asset(client, assets[0], output, platform_id, payload["max_bytes"])
         else:
             write_gallery(assets, output, title, platform_id, proxy_url, payload["max_bytes"],
                           lambda done, total: emit("progress", stage="downloading_file", progress=done * 98 // total),
-                          telegram=payload.get("include_sizes", False))
+                          telegram=telegram)
         emit("result", data={"filename": output.name, "title": title})
         return
 
@@ -455,12 +500,15 @@ def main():
             emit_source(info)
         view_count = info.get("view_count")
         duration = info.get("duration")
-        title = get_display_title(info, platform["id"], telegram=payload.get("include_sizes", False))
+        title = (thread or {}).get("title") or get_display_title(
+            info, platform_id, telegram=payload.get("include_sizes", False), url=source_url,
+        )
         emit("result", data={"title": title, "thumbnail": info.get("thumbnail"),
                              "uploader": info.get("uploader") or "Неизвестный автор",
                              "duration": format_duration(duration) if duration else None,
                              "views": format_views(view_count) if view_count is not None else None,
-                             "formats": formats, "platform": platform["id"], "platform_name": platform["name"], "url": payload["url"]})
+                             "formats": formats, "platform": platform["id"], "platform_name": platform["name"],
+                             "source_platform": platform_id, "url": payload["url"]})
         return
 
     title = get_safe_title(info)

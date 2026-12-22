@@ -457,7 +457,9 @@ async def run_task(task):
             return
         if task.mode == "download" and task.delivery_mode != "fast":
             path = task.directory / task.result["filename"]
-            if path.resolve().parent != task.directory.resolve() or not path.is_file():
+            album = (task.telegram_user_id and task.format_kind == "gallery"
+                     and path.name == "album" and path.is_dir() and not path.is_symlink())
+            if path.resolve().parent != task.directory.resolve() or not (path.is_file() or album):
                 raise RuntimeError("Не удалось подготовить файл. Попробуйте ещё раз")
         # «Готово» публикуем только после остановки всей группы процессов ниже.
         # Иначе HTTP-ответ мог бы начать читать файл одновременно с очисткой.

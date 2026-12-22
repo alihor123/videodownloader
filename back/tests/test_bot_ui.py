@@ -6,6 +6,11 @@ from bot import ui
 
 
 class BotUiTests(unittest.TestCase):
+    def test_welcome_uses_trueloader_and_colon_separators(self):
+        self.assertIn("trueloader", ui.WELCOME)
+        self.assertNotIn("videoloader", ui.WELCOME)
+        self.assertIn("/dl@trueloaderbot ссылка</code>: скачать", ui.WELCOME)
+
     def test_formats_filters_large_and_keeps_unknown_size(self):
         result = ui.formats({"formats": [
             {"kind": "video", "label": "720p", "size_bytes": ui.LIMIT},
@@ -126,9 +131,8 @@ class BotUiTests(unittest.TestCase):
     def test_cancel_replace_and_retry_callbacks(self):
         self.assertEqual(ui.cancel("abc").inline_keyboard[0][0].style, "danger")
         replace_keyboard = ui.replace("abc").inline_keyboard
-        self.assertEqual(len(replace_keyboard), 2)
-        self.assertEqual(replace_keyboard[0][0].callback_data, "replace:abc")
-        self.assertEqual(replace_keyboard[1][0].callback_data, "keep:abc")
+        self.assertEqual([row[0].callback_data for row in replace_keyboard],
+                         ["queue:abc", "replace:abc", "keep:abc"])
         self.assertEqual(ui.retry("abc", True).inline_keyboard[0][0].callback_data, "retry:abc")
 
 

@@ -319,9 +319,14 @@ async def telegram_handoff(task_id: UUID, user_id: str = Depends(require_telegra
     if task.status != "ready" or task.mode != "download" or task.delivery_mode != "file":
         raise HTTPException(409, "Файл ещё не готов")
     source = task.directory / task.result["filename"]
-    target = settings.telegram_data_dir / f"{task_id.hex}{source.suffix}"
+    album = task.format_kind == "gallery" and source.name == "album"
+    suffix = ".album" if album else source.suffix
+    target = settings.telegram_data_dir / f"{task_id.hex}{suffix}"
     try:
-        os.link(source, target)
+        if album:
+            source.rename(target)
+        else:
+            os.link(source, target)
     except OSError:
         raise HTTPException(503, "Не удалось передать файл боту")
     task.status = task.stage = "completed"

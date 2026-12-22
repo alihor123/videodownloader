@@ -284,6 +284,15 @@
     gap: 10px;
 }
 
+.postText {
+    max-height: 45vh;
+    overflow: auto;
+    overflow-wrap: anywhere;
+    white-space: pre-wrap;
+    color: var(--text-main);
+    line-height: 1.5;
+}
+
 .videoTitle {
     font-family: var(--font-heading);
     font-weight: 700;
@@ -593,6 +602,9 @@
 }
 
 .downloadButton {
+    display: grid;
+    place-items: center;
+    text-decoration: none;
     line-height: 1;
     flex-shrink: 0;
     align-self: stretch;

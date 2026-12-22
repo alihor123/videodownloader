@@ -2,6 +2,8 @@
 import re
 import urllib.parse
 
+from media.platforms import is_vk_clip
+
 
 STANDARD_HEIGHTS = (144, 240, 360, 480, 720, 1080, 1440, 2160)
 MAX_AUDIO_BITRATE = 512
@@ -169,20 +171,28 @@ def format_audio_quality(bitrate):
 def clean_post_title(value, *authors):
     """Пропускаем заглушки экстрактора и подписи, состоящие из имени автора."""
     title = (value or "").strip()
-    if not title or re.fullmatch(r"(?:Video|Post) by @?[A-Za-z0-9._]+", title, re.IGNORECASE):
+    if not title or re.fullmatch(r"(?:Video|Post|Clip) by @?[\w.-]+", title, re.IGNORECASE):
         return None
-    if any(title.lstrip("@").casefold() == name.strip().lstrip("@").casefold() for name in authors if name):
-        return None
+    for name in authors:
+        if name:
+            author = str(name).strip().lstrip("@").casefold()
+            if title.lstrip("@").casefold() == author:
+                return None
+            if re.fullmatch(r"(?:video by|post by|clip by|видео от|клип от) @?" + re.escape(author),
+                            title, re.IGNORECASE):
+                return None
     return title
 
 
-def get_display_title(info, platform: str, *, telegram: bool = False) -> str | None:
+def get_display_title(info, platform: str, *, telegram: bool = False, url=None) -> str | None:
+    authors = (info.get("channel"), info.get("uploader"), info.get("uploader_id"), info.get("creator"))
     if telegram and platform == "twitter":
         text = (info.get("description") or "").strip()
         # X обычно добавляет короткую ссылку на вложение в конце текста поста.
-        return re.sub(r"(?:^|\s)https?://t\.co/[A-Za-z0-9]+$", "", text, flags=re.IGNORECASE).rstrip() or None
-    if telegram and platform == "instagram":
-        authors = (info.get("channel"), info.get("uploader"))
+        return clean_post_title(re.sub(r"(?:^|\s)https?://t\.co/[A-Za-z0-9]+$", "", text, flags=re.I), *authors)
+    if platform == "vk" and is_vk_clip(url or info.get("webpage_url") or ""):
+        return clean_post_title(info.get("description"), *authors)
+    if platform == "instagram":
         return clean_post_title(info.get("title"), *authors) or clean_post_title(info.get("description"), *authors)
     return info.get("title") or (None if telegram else "Видео")
 

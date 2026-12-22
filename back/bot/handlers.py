@@ -1,16 +1,13 @@
 import asyncio
 import logging
 import re
+import shutil
 import time
+from collections.abc import Awaitable, Callable
 from contextlib import suppress
 from dataclasses import dataclass, field
 from html import escape
-from pathlib import Path
-from tempfile import TemporaryDirectory
 from uuid import uuid4
-from zipfile import ZipFile
-
-import aiofiles
 
 from aiogram import Bot, Dispatcher, F
 from aiogram.client.default import DefaultBotProperties
@@ -62,6 +59,7 @@ class Job:
     items: list = field(default_factory=list)
     selected: int | None = None
     pending: tuple[Message, str, bool, bool] | None = None
+    after_success: Callable[[], Awaitable[None]] | None = None
     prompt: Message | None = None
     status: Message | None = None
     next_edit: float = 0
@@ -133,41 +131,87 @@ class Job:
         return item["kind"] != "gallery" and not item.get("original")
 
     async def deliver_gallery(self, path, cloud, caption):
-        # Имена берём из архива, но распаковываем только в собственный временный каталог.
-        with TemporaryDirectory(dir=path.parent) as directory, ZipFile(path) as archive:
-            files = []
-            for entry in archive.infolist():
-                photo = Path(directory) / Path(entry.filename).name
-                with archive.open(entry) as source:
-                    async with aiofiles.open(photo, "wb") as target:
-                        while chunk := source.read(256 * 1024):
-                            await target.write(chunk)
-                files.append(photo)
+        def upload(file):
+            return FSInputFile(file) if cloud else file.as_uri()
 
-            media = [
-                (InputMediaVideo if photo.suffix == ".mp4" else InputMediaPhoto)(
-                    media=FSInputFile(photo) if cloud else photo.as_uri(),
-                    caption=caption if index == 0 else None, parse_mode="HTML",
-                )
-                for index, photo in enumerate(files)
-            ]
-            if len(media) == 1:
-                await self.status.edit_media(media=media[0], request_timeout=1800)
-                return
+        files = list(path.iterdir())
+        audio = next((file for file in files if file.suffix in {".mp3", ".m4a"}), None)
+        if audio:
+            files.remove(audio)
+        files.sort(key=lambda file: int(file.name.partition(".")[0]))
+        types = {".mp4": InputMediaVideo, ".gif": InputMediaAnimation, ".animation.mp4": InputMediaAnimation}
+        media = [
+            types.get("".join(file.suffixes), InputMediaPhoto)(
+                media=upload(file), caption=caption if index == 0 else None, parse_mode="HTML",
+            )
+            for index, file in enumerate(files)
+        ]
+        if len(media) == 1:
+            await self.status.edit_media(media=media[0], request_timeout=1800)
+        else:
+            await self.send_albums(media)
+            await remove(self.status)
+        if audio:
+            # Если Telegram отклонил дорожку, оставляем уже доставленный альбом.
+            with suppress(TelegramAPIError):
+                await self.message.bot(self.message.answer_audio(upload(audio)), request_timeout=1800)
 
-            sent = []
-            try:
-                while media:
-                    # Telegram принимает от двух до десяти файлов в одном альбоме.
-                    size = 9 if len(media) == 11 else 10
+    async def send_albums(self, media):
+        sent = []
+        try:
+            while media:
+                # GIF отправляется отдельно. В альбоме Telegram принимает 2–10 фото и видео.
+                count = next((i for i, item in enumerate(media) if isinstance(item, InputMediaAnimation)), len(media))
+                if count < 2:
+                    item = media.pop(0)
+                    send = {"animation": self.message.answer_animation, "video": self.message.answer_video,
+                            "photo": self.message.answer_photo}[item.type]
+                    method = send(item.media, caption=item.caption, parse_mode="HTML")
+                    sent.append(await self.message.bot(method, request_timeout=1800))
+                else:
+                    size = 9 if count == 11 else min(count, 10)
                     album = self.message.answer_media_group(media[:size])
                     sent.extend(await self.message.bot(album, request_timeout=1800))
-                    media = media[size:]
-            except (Exception, asyncio.CancelledError):
-                for message in sent:
-                    await remove(message)
-                raise
-            await remove(self.status)
+                    del media[:size]
+        except (Exception, asyncio.CancelledError):
+            for message in sent:
+                await remove(message)
+            raise
+
+    async def caption(self, db, title):
+        sender = None
+        show_signature = True
+        chat = self.message.chat
+        if chat.type in GROUP_CHAT_TYPES:
+            if (await db.get_chat_settings(chat.id)).show_sender:
+                sender = self.message.from_user
+            show_signature = not await db.group_hides_caption(chat.id)
+        return ui.media_caption(title, sender, source_url=self.url, show_signature=show_signature)
+
+    async def delete_source(self, db):
+        if self.delete_command:
+            self.delete_command = False
+            chat = self.message.chat
+            if chat.type not in GROUP_CHAT_TYPES or (await db.get_chat_settings(chat.id)).delete_source:
+                await remove(self.message)
+
+    async def deliver_text(self, db):
+        footer = await self.caption(db, None)
+        text = self.info["text"]
+        # Сохраняем весь текст и переносы, даже если пост длиннее одного сообщения.
+        chunks = []
+        while text:
+            chunk = text.encode("utf-16-le")[:6000].decode("utf-16-le", errors="ignore")
+            chunks.append(escape(chunk))
+            text = text[len(chunk):]
+        chunks[-1] += "\n\n" + footer
+        self.sending = True
+        preview = LinkPreviewOptions(is_disabled=True)
+        for index, chunk in enumerate(chunks):
+            send = self.message.answer if index else self.status.edit_text
+            await send(chunk, link_preview_options=preview)
+        self.status = None
+        await self.delete_source(db)
 
     async def deliver(self, path, item, cloud, caption):
         self.sending = True
@@ -206,19 +250,14 @@ class Job:
                     await client.save(path, self.report)
                 if client.size > client.limit:
                     raise FileTooLarge()
-                sender = None
-                show_signature = True
-                if group_id is not None:
-                    if (await db.get_chat_settings(group_id)).show_sender:
-                        sender = self.message.from_user
-                    show_signature = not await db.group_hides_caption(group_id)
-                caption = ui.media_caption(
-                    self.info.get("title"), sender, source_url=self.url, show_signature=show_signature,
-                )
+                caption = await self.caption(db, self.info.get("title"))
                 await self.deliver(path, item, settings.telegram_cloud_mode, caption)
                 result = "sent"
             finally:
-                path.unlink(missing_ok=True)
+                if path.is_dir() and path.name == f"{client.task_id}.album":
+                    shutil.rmtree(path)
+                else:
+                    path.unlink(missing_ok=True)
         except asyncio.CancelledError:
             result = "cancelled"
             raise
@@ -236,21 +275,22 @@ class Job:
                         self.info = await client.info(self.url)
                         self.items = ui.formats(self.info, client.limit)
                         if not self.items:
+                            if self.info.get("text"):
+                                await self.deliver_text(db)
+                                return
                             raise MediaError(ui.TOO_LARGE if self.info.get("formats") else "Нет доступных форматов.")
                         if len(self.items) == 1 and (self.items[0]["kind"] == "gallery" or self.items[0].get("original")):
                             self.selected = 0
                         elif not self.manual:
-                            self.selected = ui.automatic_index(self.items, self.info.get("platform"), self.url)
+                            self.selected = ui.automatic_index(
+                                self.items, self.info.get("source_platform") or self.info.get("platform"), self.url,
+                            )
                         if self.selected is None:
                             await self.show_choices()
                         else:
-                            text = "Готовим фото…" if self.items[self.selected]["kind"] == "gallery" else "Готовим файл…"
+                            text = "Готовим вложения…" if self.items[self.selected]["kind"] == "gallery" else "Готовим файл…"
                             await self.show_card(self.progress_text(text), ui.cancel(self.key, self.can_choose_quality()))
-                        if self.delete_command:
-                            self.delete_command = False
-                            chat = self.message.chat
-                            if chat.type not in GROUP_CHAT_TYPES or (await db.get_chat_settings(chat.id)).delete_source:
-                                await remove(self.message)
+                        await self.delete_source(db)
                         if self.selected is None:
                             return
                     await self.download(client, db, settings)
@@ -274,8 +314,14 @@ class Job:
         if self.selected is not None:
             text = self.progress_text("Готовим файл…")
         await self.edit_status(text, ui.cancel(self.key, self.can_choose_quality()))
-        self.task = asyncio.create_task(self.execute(settings, db))
+        self.task = asyncio.create_task(self.run(settings, db))
         self.task.add_done_callback(self.on_done)
+
+    async def run(self, settings, db):
+        await self.execute(settings, db)
+        # При выборе качества или ошибке карточка остаётся активной.
+        if self.status is None and self.after_success:
+            await self.after_success()
 
     def on_done(self, task):
         if not task.cancelled() and task.exception():
@@ -303,8 +349,7 @@ class Dialogs:
         if old:
             await old.stop()
             if old.status:
-                with suppress(TelegramAPIError):
-                    await old.edit_status("Открыта новая ссылка.")
+                await remove(old.status)
         if message.chat.type in GROUP_CHAT_TYPES and message.chat.title:
             await self.db.remember_group(message.chat.id, message.chat.title)
         job = Job(message, url, manual=manual, delete_command=delete_command)
@@ -500,6 +545,8 @@ class Dialogs:
         manual, url = match.groups()
 
         job = self.jobs.get((message.chat.id, message.from_user.id))
+        if job and job.after_success:
+            return await message.answer("Следующая ссылка уже в очереди. Дождись загрузки.")
         if job and job.busy:
             await job.clear_prompt()
             job.pending = (message, url, bool(manual), delete_command)
@@ -523,7 +570,7 @@ class Dialogs:
         key, _, index = data.partition(":")
         dialog_key = (query.message.chat.id, query.from_user.id)
         job = self.jobs.get(dialog_key)
-        prompt = action in {"replace", "keep"}
+        prompt = action in {"replace", "keep", "queue"}
         current = (job.prompt if prompt else job.status) if job else None
         if not current or key != job.key or current.message_id != query.message.message_id:
             text = ("Эта кнопка доступна автору запроса."
@@ -538,7 +585,19 @@ class Dialogs:
         if not prompt and (job.sending or job.status is None):
             return
         if prompt:
-            if action == "replace" and job.pending:
+            if action == "queue" and job.pending:
+                pending = job.pending
+
+                async def start_next():
+                    if self.jobs.get(dialog_key) is job:
+                        self.jobs.pop(dialog_key)
+                        await self.search(*pending)
+
+                job.after_success = start_next
+                if not job.busy and job.status is None:
+                    await start_next()
+                await job.clear_prompt()
+            elif action == "replace" and job.pending:
                 await self.search(*job.pending)
             else:
                 await job.clear_prompt()

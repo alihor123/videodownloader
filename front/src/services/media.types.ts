@@ -26,6 +26,7 @@ export interface MediaFormat {
 
 export interface MediaInfo {
   url: string
+  text?: string
   title: string | null
   uploader: string | null
   photo_count?: number

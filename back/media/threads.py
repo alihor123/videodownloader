@@ -1,7 +1,7 @@
 """Вложения поста из публичного iframe Threads."""
 import re
 from html.parser import HTMLParser
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import parse_qs, urljoin, urlsplit
 
 import httpx
 
@@ -22,6 +22,7 @@ class ThreadsEmbed(HTMLParser):
         self.caption = []
         self.name = []
         self.username = None
+        self.attachment_url = None
 
     def inside(self, *classes):
         return any(set(classes).intersection(attrs) for _, attrs in self.stack)
@@ -33,6 +34,9 @@ class ThreadsEmbed(HTMLParser):
         values = dict(attrs)
         styles = (values.get("class") or "").split()
         if self.main_post():
+            if (tag == "a" and self.inside("LinkAttachmentOuterContainerWithImage")
+                    and self.attachment_url is None):
+                self.attachment_url = instagram_attachment(values.get("href") or "")
             link = values.get("src")
             kind = None
             if tag == "img" and self.inside("MediaScrollContainer", "SoloMediaContainer"):
@@ -67,8 +71,26 @@ class ThreadsEmbed(HTMLParser):
 
     def result(self):
         name = "".join(self.name).strip() or self.username
-        return {"title": clean_post_title("".join(self.caption), name, self.username),
-                "uploader": name, "assets": self.assets}
+        text = clean_post_title("".join(self.caption), name, self.username)
+        result = {"title": text, "uploader": name, "assets": self.assets}
+        if text and not self.assets:
+            result["text"] = text
+        if self.attachment_url:
+            result["attachment_url"] = self.attachment_url
+        return result
+
+
+def instagram_attachment(href):
+    """Распаковываем параметр u локально, не запрашивая редирект Facebook."""
+    try:
+        parsed = urlsplit(href)
+        if parsed.netloc.lower() == "l.facebook.com" and parsed.path == "/l.php":
+            parsed = urlsplit(parse_qs(parsed.query).get("u", [""])[0])
+        if (parsed.scheme == "https" and parsed.netloc.lower() in {"instagram.com", "www.instagram.com"}
+                and re.fullmatch(r"/(?:reels?|p)/[A-Za-z0-9_-]+/?", parsed.path)):
+            return "https://www.instagram.com" + parsed.path
+    except ValueError:
+        return None
 
 
 def extract_threads_post(url, proxy):
@@ -101,5 +123,6 @@ def extract_threads_post(url, proxy):
                 post = ThreadsEmbed()
                 post.feed(document.decode(response.encoding or "utf-8", errors="replace"))
                 post.close()
-                return post.result() if post.assets else None
+                result = post.result()
+                return result if post.assets or post.attachment_url or result.get("text") else None
     return None

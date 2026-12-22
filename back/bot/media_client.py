@@ -77,14 +77,14 @@ class MediaClient:
             elif task.get("progress"):
                 text += f" · {task['progress']}%"
             await report(text)
-            await asyncio.sleep(2)
+            await asyncio.sleep(0.5 if item["kind"] == "gallery" else 2)
             response = await self.http.get(self.endpoint)
 
     async def handoff(self, directory):
         response = await self.http.post(f"{self.endpoint}/handoff")
         check(response)
         path = directory / Path(response.json()["filename"]).name
-        self.size = path.stat().st_size
+        self.size = sum(file.stat().st_size for file in path.iterdir()) if path.is_dir() else path.stat().st_size
         return path
 
     async def save(self, path: Path, report):

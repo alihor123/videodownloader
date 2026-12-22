@@ -123,6 +123,7 @@ export default function MainPage() {
                   />
                 )}
                 <div className={styles.videoDetails}>
+                  {videoData.text && <div className={styles.postText}>{videoData.text}</div>}
                   {videoData.title && <div className={styles.videoTitle}>{videoData.title}</div>}
                   <div className={styles.videoMeta}>
                     {videoData.uploader && (
@@ -189,29 +190,45 @@ export default function MainPage() {
                 </div>
               )}
 
-              <div className={styles.footer}>
-                <div className={styles.footerContent}>
-                  <div className={styles.downloadState}>
-                    <div className={`${styles.downloadMessage} ${downloadError ? styles.downloadError : ''}`}>
-                      {downloadMessage}
-                    </div>
-                    <div className={styles.downloadProgress}>{downloadProgress}%</div>
+              {videoData.text ? (
+                <div className={styles.footer}>
+                  <div className={styles.qualityPlatform}>
+                    <PlatformIcon platform={videoData.platform} />
+                    <span>{videoData.platform_name}</span>
                   </div>
-                  <div className={styles.downloadBar} aria-hidden="true">
-                    <div
-                      className={`${styles.downloadBarFill} ${isMerging ? styles.downloadBarFillMerging : ''}`}
-                      style={{ width: `${downloadProgress}%` }}
-                    />
-                  </div>
+                  <a
+                    className={styles.downloadButton}
+                    href={`data:text/plain;charset=utf-8,${encodeURIComponent(videoData.text)}`}
+                    download="post.txt"
+                  >
+                    Скачать TXT
+                  </a>
                 </div>
-                <button
-                  className={styles.downloadButton}
-                  disabled={isCancelling || !selectedFormat}
-                  onClick={() => void (isDownloadBusy ? cancelDownloadFlow() : downloadCurrentVideo())}
-                >
-                  {isDownloadBusy ? 'Отменить' : selectedFormat?.kind === 'gallery' ? 'Скачать ZIP' : 'Скачать'}
-                </button>
-              </div>
+              ) : (
+                <div className={styles.footer}>
+                  <div className={styles.footerContent}>
+                    <div className={styles.downloadState}>
+                      <div className={`${styles.downloadMessage} ${downloadError ? styles.downloadError : ''}`}>
+                        {downloadMessage}
+                      </div>
+                      <div className={styles.downloadProgress}>{downloadProgress}%</div>
+                    </div>
+                    <div className={styles.downloadBar} aria-hidden="true">
+                      <div
+                        className={`${styles.downloadBarFill} ${isMerging ? styles.downloadBarFillMerging : ''}`}
+                        style={{ width: `${downloadProgress}%` }}
+                      />
+                    </div>
+                  </div>
+                  <button
+                    className={styles.downloadButton}
+                    disabled={isCancelling || !selectedFormat}
+                    onClick={() => void (isDownloadBusy ? cancelDownloadFlow() : downloadCurrentVideo())}
+                  >
+                    {isDownloadBusy ? 'Отменить' : selectedFormat?.kind === 'gallery' ? 'Скачать ZIP' : 'Скачать'}
+                  </button>
+                </div>
+              )}
             </>
           )}
           {!videoData && <ServiceGuide />}

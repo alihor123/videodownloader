@@ -9,23 +9,25 @@ from media.platforms import is_vk_clip
 
 HELP = (
     "🎬 <b>В личке</b>\n"
-    "Пришли ссылку на видео или пост с фото. Несколько фото соберу в альбом.\n"
+    "Пришли ссылку на видео или пост. Фото и видео соберу в альбом. "
+    "Если у фотопоста доступна музыка, пришлю её отдельно.\n"
     "Чтобы выбрать качество видео или скачать MP3, отправь <code>all ссылка</code> "
     "или нажми «Выбрать качество» во время загрузки.\n\n"
     "👥 <b>В группе</b>\n"
     '<a href="https://t.me/trueloaderbot?startgroup=true">Добавь меня в группу</a> и отправь команду.\n'
-    "<code>/dl@trueloaderbot ссылка</code> · скачать видео или фото\n"
-    "<code>/all@trueloaderbot ссылка</code> · выбрать качество видео или MP3\n\n"
+    "<code>/dl@trueloaderbot ссылка</code>: скачать видео или пост\n"
+    "<code>/all@trueloaderbot ссылка</code>: выбрать качество видео или MP3\n\n"
     "⚙️ <b>Для админов группы</b>\n"
     "Открой <code>/settings@trueloaderbot</code>, чтобы настроить автоскачивание, "
     "удаление сообщений и упоминание отправителя.\n"
     "При включённой приватности нужна админка группы, чтобы я видел обычные ссылки. "
     "Разреши <b>«Удаление сообщений»</b>, чтобы я убирал исходные команды и ссылки после появления карточки.\n\n"
     "🌐 <b>Поддерживаю</b>\n"
-    "<b>Видео</b> · YouTube, Instagram, TikTok, VK Видео и Клипы, Rutube, X, Threads\n"
-    "<b>Фото</b> · Instagram, TikTok, X, записи VK и Threads"
+    "<b>Видео</b>: YouTube, Instagram, TikTok, VK Видео и Клипы, Rutube, X, Threads\n"
+    "<b>Фото</b>: Instagram, TikTok, X, записи VK и Threads\n"
+    "<b>Текстовые посты</b>: X, VK и Threads"
 )
-WELCOME = "👋 <b>Привет! Это videoloader</b>\n\n" + HELP
+WELCOME = "👋 <b>Привет! Это trueloader</b>\n\n" + HELP
 TOO_LARGE = "Блин, извини! Видео слишком большое. Telegram не позволяет отправить его целиком."
 CAPTION = "Скачано с помощью @trueloaderbot"
 LIMIT = 2000 * 1024 * 1024
@@ -210,6 +212,7 @@ def cancel(key: str, allow_choice=False) -> InlineKeyboardMarkup:
 
 def replace(key: str) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="Скачать после текущей", callback_data=f"queue:{key}")],
         [InlineKeyboardButton(text="Отменить текущую и начать новую", callback_data=f"replace:{key}", style="danger")],
         [InlineKeyboardButton(text="Оставить", callback_data=f"keep:{key}")],
     ])
