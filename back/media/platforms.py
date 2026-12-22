@@ -10,6 +10,7 @@ PLATFORMS = [
     {"id": "twitter", "name": "X / Twitter", "domains": ["x.com", "twitter.com", "t.co"]},
     {"id": "tiktok", "name": "TikTok", "domains": ["tiktok.com"]},
     {"id": "instagram", "name": "Instagram", "domains": ["instagram.com", "instagr.am"]},
+    {"id": "threads", "name": "Threads", "domains": ["threads.com", "threads.net"]},
 ]
 
 def detect_platform(url):
@@ -46,6 +47,11 @@ def is_vk_clip(url: str) -> bool:
 
 def normalize_platform_url(url, platform):
     """Исправляет известные публичные варианты ссылок до передачи в yt-dlp."""
+    if platform["id"] == "vk":
+        parsed = urlsplit(url)
+        wall = next((value for value in parse_qs(parsed.query).get("w", [])
+                     if re.fullmatch(r"wall-?\d+_\d+", value)), None)
+        return f"https://vk.com/{wall}" if wall else url
     if platform["id"] != "rutube":
         return url
 

@@ -88,7 +88,7 @@ async def lookup_info(body, request, client_ip, user_id=None):
     validate_url(body.url)
     task = create_task(body.url, mode="info", task_id=body.task_id, ip=client_ip,
                        user_agent=request.headers.get("user-agent"), include_video_only=user_id is None and body.include_video_only,
-                       telegram_user_id=user_id)
+                       include_gallery=body.include_gallery or user_id is not None, telegram_user_id=user_id)
     try:
         while task.status not in {"ready", "failed", "cancelled", "completed"}:
             if await request.is_disconnected():

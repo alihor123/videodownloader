@@ -1,4 +1,4 @@
-export type PlatformId = 'youtube' | 'rutube' | 'vk' | 'twitter' | 'tiktok' | 'instagram'
+export type PlatformId = 'youtube' | 'rutube' | 'vk' | 'twitter' | 'tiktok' | 'instagram' | 'threads'
 
 export type MediaTaskStatus =
   | 'queued'
@@ -17,17 +17,19 @@ export interface Platform {
 
 export interface MediaFormat {
   height: number
-  kind: 'video' | 'audio' | 'video_only' | 'animation'
+  kind: 'video' | 'audio' | 'video_only' | 'animation' | 'gallery'
   label: string
-  ext: 'mp4' | 'mp3' | 'webm'
+  ext: 'mp4' | 'mp3' | 'webm' | 'zip'
   size: string | null
   fast: boolean
 }
 
 export interface MediaInfo {
   url: string
-  title: string
-  uploader: string
+  title: string | null
+  uploader: string | null
+  photo_count?: number
+  attachment_count?: number
   duration: string | null
   views: string | null
   thumbnail: string | null

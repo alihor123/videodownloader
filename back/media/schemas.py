@@ -13,13 +13,14 @@ class MediaRequest(BaseModel):
 class InfoRequest(MediaRequest):
     """Дополнительные дорожки запрашивают только клиенты с поддержкой видео без звука."""
     include_video_only: bool = False
+    include_gallery: bool = False
 
 
 class DownloadFormat(BaseModel):
     """Параметры выбранного качества, типа медиа и режима скачивания."""
     height: int = Field(ge=1, le=4320)
     fast: bool = False
-    kind: Literal["video", "audio", "video_only", "animation"] = "video"
+    kind: Literal["video", "audio", "video_only", "animation", "gallery"] = "video"
 
 
 class DownloadRequest(MediaRequest):

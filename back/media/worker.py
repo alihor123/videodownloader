@@ -11,9 +11,14 @@ import httpx
 
 from config import settings
 from media.platforms import detect_platform, normalize_platform_url
+from media.gallery import (
+    GALLERY_EXTRACTORS, GalleryError, download_asset, extract_gallery, is_gallery_asset_url,
+    instagram_gallery, is_photo_post, write_gallery,
+)
+from media.threads import extract_threads_post
 from media.formats import (
     build_format_list, format_duration, format_views, get_display_title, get_output_ext, get_safe_title,
-    select_fast_format,
+    is_twitter_animation, select_fast_format,
 )
 from media.ytdlp import (
     download_from_info, extract_info, get_download_ydl_opts, get_info_ydl_opts,
@@ -48,6 +53,8 @@ class Logger:
 
 def get_user_error(error, platform_id):
     """Не отдаём пользователю технические тексты yt-dlp и платформ."""
+    if isinstance(error, GalleryError):
+        return str(error)
     reason = str(error).lower()
     if platform_id == "instagram" and str(error) == INSTAGRAM_SHARE_ERROR:
         return INSTAGRAM_SHARE_ERROR
@@ -241,6 +248,27 @@ def emit_source(info):
         emit("source", data=source)
 
 
+def report_gallery(gallery, platform, payload):
+    if payload.get("cache_source"):
+        emit("source", data={"gallery": gallery})
+    assets = gallery["assets"]
+    photos = [asset for asset in assets if asset["kind"] == "photo"]
+    video = len(assets) == 1 and not photos
+    label = "Вложения"
+    if video:
+        label = "Оригинал"
+    elif len(photos) == len(assets):
+        label = "Фото" if len(photos) == 1 else "Фотоальбом"
+    emit("result", data={
+        "title": gallery["title"], "thumbnail": photos[0]["url"] if photos else None,
+        "uploader": gallery["uploader"], "duration": None, "views": None,
+        "platform": platform["id"], "platform_name": platform["name"], "url": payload["url"],
+        "attachment_count": 0 if video else len(assets), "photo_count": len(photos),
+        "formats": [{"height": 1, "kind": "video" if video else "gallery", "label": label,
+                     "ext": "mp4" if video else "zip", "size": None, "fast": False, "original": video}],
+    })
+
+
 def main():
     """Читает параметры задачи и выполняет получение информации или скачивание медиа."""
     # Backend сначала закрепляет процесс в группе/Job, затем разрешает работу
@@ -280,9 +308,9 @@ def main():
                 emit("progress", stage=stage, progress=progress)
 
     kind = payload.get("kind", "video")
-    if kind not in {"video", "audio", "video_only", "animation"}:
+    if kind not in {"video", "audio", "video_only", "animation", "gallery"}:
         raise ValueError("Некорректный тип медиаформата")
-    if payload["mode"] in {"info", "fast"}:
+    if payload["mode"] in {"info", "fast"} or kind == "gallery":
         opts = get_info_ydl_opts()
     else:
         ext = get_output_ext(payload["height"], kind)
@@ -308,6 +336,71 @@ def main():
         shutil.copyfile(cookie_file, cookie_copy)
         opts["cookiefile"] = str(cookie_copy)
 
+    source = payload.get("source") or {}
+    if not source and platform_id == "instagram":
+        source_url = resolve_instagram_share_url(source_url, source_address, proxy_url)
+
+    from yt_dlp.utils import DownloadError
+
+    def lookup_gallery():
+        from gallery_dl.exception import GalleryDLException
+        from requests.exceptions import RequestException
+
+        if platform_id == "instagram":
+            raw_options = {**opts, "ignore_no_formats_error": True, "allowed_extractors": ["instagram"]}
+            try:
+                raw = extract_info(source_url, raw_options, process=False)
+            except DownloadError:
+                raw = None
+            if gallery := instagram_gallery(raw):
+                return gallery
+        try:
+            return extract_gallery(source_url, platform_id, proxy_url, opts.get("cookiefile"))
+        except (GalleryDLException, RequestException):
+            return None
+
+    def try_gallery():
+        gallery = lookup_gallery()
+        if not gallery:
+            return False
+        report_gallery(gallery, platform, payload)
+        return True
+
+    if platform_id == "threads" or kind == "gallery":
+        gallery = source.get("gallery")
+        if not gallery:
+            gallery = extract_threads_post(source_url, proxy_url) if platform_id == "threads" else lookup_gallery()
+        if not gallery:
+            raise GalleryError("Не удалось получить вложения из поста")
+        assets = gallery["assets"]
+        if not all(is_gallery_asset_url(asset["url"], platform_id) for asset in assets):
+            raise GalleryError("Площадка вернула недоступные вложения")
+        if payload["mode"] == "info":
+            report_gallery(gallery, platform, payload)
+            return
+        video = kind == "video" and len(assets) == 1 and assets[0]["kind"] == "video"
+        if not video and kind != "gallery":
+            raise GalleryError("Выберите формат, который доступен для этого поста")
+        fallback_title = "Видео" if video else "Фото"
+        title = get_safe_title({"title": (gallery["title"] or fallback_title)[:80]}).strip(" .") or fallback_title
+        output = Path(payload["directory"]) / ("output.mp4" if video else "output.zip")
+        if video:
+            with httpx.Client(proxy=proxy_url, timeout=15, follow_redirects=False, trust_env=False) as client:
+                download_asset(client, assets[0], output, platform_id, payload["max_bytes"])
+        else:
+            write_gallery(assets, output, title, platform_id, proxy_url, payload["max_bytes"],
+                          lambda done, total: emit("progress", stage="downloading_file", progress=done * 98 // total),
+                          telegram=payload.get("include_sizes", False))
+        emit("result", data={"filename": output.name, "title": title})
+        return
+
+    gallery_allowed = (payload["mode"] == "info" and payload.get("include_gallery")
+                       and platform_id in GALLERY_EXTRACTORS)
+    if gallery_allowed and is_photo_post(source_url, platform_id):
+        if try_gallery():
+            return
+        gallery_allowed = False
+
     # Отключаем generic extractor и загрузку произвольных URL.
     opts["allowed_extractors"] = ["youtube", "rutube", "rutube:embed", "rutube:movie", "vk",
                                   "twitter", "twitter:shortener", "twitter:card", "twitter:amplify",
@@ -320,26 +413,36 @@ def main():
             raise DownloadCancelled("Прямые эфиры не поддерживаются")
 
     opts["match_filter"] = reject_live
-    from yt_dlp.utils import DownloadError
-    try:
-        if source := payload.get("source"):
-            info = source if payload["mode"] == "fast" else download_from_info(source, opts)
-        else:
-            if platform_id == "instagram":
-                source_url = resolve_instagram_share_url(source_url, source_address, proxy_url)
-            info = extract_info(source_url, opts, download=payload["mode"] == "download")
-    except DownloadError as error:
-        if payload.get("source"):
-            raise
-        if should_retry_without_youtube_cookies(error, platform["id"], cookie_file):
-            opts.pop("cookiefile", None)
-            info = extract_info(source_url, opts, download=payload["mode"] == "download")
-        else:
-            if platform["id"] != "twitter":
+
+    def lookup_video():
+        try:
+            if source and not source.get("gallery"):
+                return source if payload["mode"] == "fast" else download_from_info(source, opts)
+            return extract_info(source_url, opts, download=payload["mode"] == "download")
+        except DownloadError as error:
+            if source:
                 raise
-            # Публичные посты иногда недоступны гостевому GraphQL, но доступны через embed API.
-            opts["extractor_args"] = {"twitter": {"api": ["syndication"]}}
-            info = extract_info(source_url, opts, download=payload["mode"] == "download")
+            if should_retry_without_youtube_cookies(error, platform_id, cookie_file):
+                opts.pop("cookiefile", None)
+            elif platform_id == "twitter":
+                # Публичные посты могут быть доступны через embed API.
+                opts["extractor_args"] = {"twitter": {"api": ["syndication"]}}
+            else:
+                raise
+            return extract_info(source_url, opts, download=payload["mode"] == "download")
+
+    try:
+        info = lookup_video()
+    except DownloadError:
+        if gallery_allowed and try_gallery():
+            return
+        raise
+    if gallery_allowed and info and not info.get("is_live"):
+        if (info.get("_type") in {"playlist", "multi_video"}
+                or not any(item.get("height") or item.get("vcodec") not in {None, "none"}
+                           or is_twitter_animation(item) for item in info.get("formats", []))):
+            if try_gallery():
+                return
     if not info or info.get("_type") in {"playlist", "multi_video"} or info.get("is_live"):
         raise ValueError("Нужна ссылка на отдельное опубликованное видео")
     if payload["mode"] == "info":

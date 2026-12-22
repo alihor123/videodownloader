@@ -166,19 +166,24 @@ def format_audio_quality(bitrate):
     return "Audio High"
 
 
+def clean_post_title(value, *authors):
+    """Пропускаем заглушки экстрактора и подписи, состоящие из имени автора."""
+    title = (value or "").strip()
+    if not title or re.fullmatch(r"(?:Video|Post) by @?[A-Za-z0-9._]+", title, re.IGNORECASE):
+        return None
+    if any(title.lstrip("@").casefold() == name.strip().lstrip("@").casefold() for name in authors if name):
+        return None
+    return title
+
+
 def get_display_title(info, platform: str, *, telegram: bool = False) -> str | None:
     if telegram and platform == "twitter":
         text = (info.get("description") or "").strip()
         # X обычно добавляет короткую ссылку на вложение в конце текста поста.
         return re.sub(r"(?:^|\s)https?://t\.co/[A-Za-z0-9]+$", "", text, flags=re.IGNORECASE).rstrip() or None
     if telegram and platform == "instagram":
-        title = (info.get("title") or "").strip()
-        channel = (info.get("channel") or "").casefold()
-        # yt-dlp подставляет имя канала, если у поста нет заголовка.
-        generated_title = re.fullmatch(r"(?:Video|Post) by @?[A-Za-z0-9._]+", title, re.IGNORECASE)
-        if title and not generated_title and title.lstrip("@").casefold() != channel:
-            return title
-        return (info.get("description") or "").strip() or None
+        authors = (info.get("channel"), info.get("uploader"))
+        return clean_post_title(info.get("title"), *authors) or clean_post_title(info.get("description"), *authors)
     return info.get("title") or (None if telegram else "Видео")
 
 

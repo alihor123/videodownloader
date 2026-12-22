@@ -42,6 +42,7 @@ class MediaTask:
     delivery_mode: str = "file"
     # Тип скачиваемого медиа: video или audio.
     format_kind: str = "video"
+    include_gallery: bool = False
     include_video_only: bool = False
     # Качество: высота видео в пикселях или битрейт аудио в кбит/с.
     height: str = "720"
@@ -214,7 +215,8 @@ def ensure_queues():
 
 
 def create_task(url, height="720", mode="download", task_id: UUID | None = None, *, requested_fast=False,
-                ip="unknown", user_agent=None, kind="video", include_video_only=False, telegram_user_id=None):
+                ip="unknown", user_agent=None, kind="video", include_video_only=False,
+                include_gallery=False, telegram_user_id=None):
     """Создание задачи и добавление в очередь после проверки ссылки и лимитов."""
     ensure_queues()
     platform = detect_platform(url)
@@ -234,8 +236,9 @@ def create_task(url, height="720", mode="download", task_id: UUID | None = None,
     if len(TASKS) >= settings.max_retained_media_tasks:
         raise HTTPException(503, "Сервис занят. Попробуйте через минуту")
     task = MediaTask(task_id, url=url, height=str(height), mode=mode,
-                     delivery_mode="fast" if requested_fast else "file",
-                     format_kind=kind, include_video_only=include_video_only, platform=platform["id"],
+                     delivery_mode="fast" if requested_fast and kind != "gallery" and platform["id"] != "threads" else "file",
+                     format_kind=kind, include_video_only=include_video_only, include_gallery=include_gallery,
+                     platform=platform["id"],
                      ip=ip, user_agent=user_agent, telegram_user_id=telegram_user_id)
     TASKS[task.id] = task
     try:
@@ -424,6 +427,7 @@ async def run_task(task):
                    "mode": "fast" if task.delivery_mode == "fast" else task.mode,
                    "height": task.height, "kind": task.format_kind,
                    "include_video_only": task.include_video_only,
+                   "include_gallery": task.include_gallery,
                    "include_sizes": task.telegram_user_id is not None,
                    "cache_source": task.mode == "info" and task.telegram_user_id is not None,
                    "source": source,

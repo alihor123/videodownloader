@@ -9,22 +9,21 @@ from media.platforms import is_vk_clip
 
 HELP = (
     "🎬 <b>В личке</b>\n"
-    "Пришли ссылку на видео.\n"
-    "Хочешь выбрать качество или скачать MP3? Отправь <code>all ссылка</code> "
-    "или нажми «Выбрать качество» во время загрузки.\n"
-    "<i>Instagram, TikTok, VK Клипы и X могу скачать сразу, даже если размер неизвестен.</i>\n\n"
+    "Пришли ссылку на видео или пост с фото. Несколько фото соберу в альбом.\n"
+    "Чтобы выбрать качество видео или скачать MP3, отправь <code>all ссылка</code> "
+    "или нажми «Выбрать качество» во время загрузки.\n\n"
     "👥 <b>В группе</b>\n"
     '<a href="https://t.me/trueloaderbot?startgroup=true">Добавь меня в группу</a> и отправь команду.\n'
-    "<code>/dl@trueloaderbot ссылка</code> · скачать видео\n"
-    "<code>/all@trueloaderbot ссылка</code> · выбрать качество или MP3\n\n"
-    "⚙️ <b>Для админов</b>\n"
-    "В группе открой <code>/settings@trueloaderbot</code>. Админы группы и videoloader могут настроить "
-    "автоскачивание по ссылке, удаление сообщений и упоминание отправителя.\n"
-    "Админы videoloader управляют подписью бота через <code>/groups</code> в личке.\n"
+    "<code>/dl@trueloaderbot ссылка</code> · скачать видео или фото\n"
+    "<code>/all@trueloaderbot ссылка</code> · выбрать качество видео или MP3\n\n"
+    "⚙️ <b>Для админов группы</b>\n"
+    "Открой <code>/settings@trueloaderbot</code>, чтобы настроить автоскачивание, "
+    "удаление сообщений и упоминание отправителя.\n"
     "При включённой приватности нужна админка группы, чтобы я видел обычные ссылки. "
     "Разреши <b>«Удаление сообщений»</b>, чтобы я убирал исходные команды и ссылки после появления карточки.\n\n"
     "🌐 <b>Поддерживаю</b>\n"
-    "YouTube · Instagram · TikTok · VK Видео и Клипы · Rutube · X (Twitter)"
+    "<b>Видео</b> · YouTube, Instagram, TikTok, VK Видео и Клипы, Rutube, X, Threads\n"
+    "<b>Фото</b> · Instagram, TikTok, X, записи VK и Threads"
 )
 WELCOME = "👋 <b>Привет! Это videoloader</b>\n\n" + HELP
 TOO_LARGE = "Блин, извини! Видео слишком большое. Telegram не позволяет отправить его целиком."
@@ -75,7 +74,7 @@ def formats(info: dict, limit=LIMIT) -> list[dict]:
     """Возвращает доступные аудио- и видеоформаты в пределах лимита."""
     result = []
     for item in info.get("formats", []):
-        if item.get("kind") not in {"audio", "video", "animation"}:
+        if item.get("kind") not in {"audio", "video", "animation", "gallery"}:
             continue
         size_bytes = item.get("size_bytes") or 0
         try:
@@ -121,7 +120,12 @@ def card(info: dict) -> str:
     platform = escape(str(info.get("platform_name") or info.get("platform") or "Видео")[:20], quote=True)
     duration = info.get("duration")
     views = info.get("views")
-    details = [f"🎬 <b>{title}</b>", f"👤 {author}", f"🌐 {platform}"]
+    if count := info.get("attachment_count"):
+        details = [f"🖼 <b>{title if info.get('title') else 'Фотопост'}</b>", f"🌐 {platform}", f"{'Фото' if count == info.get('photo_count') else 'Вложений'}: {count}"]
+        if info.get("uploader"):
+            details.insert(1, f"👤 {author}")
+    else:
+        details = [f"🎬 <b>{title}</b>", f"👤 {author}", f"🌐 {platform}"]
     if duration:
         details.append(f"⏱ {escape(str(duration)[:15], quote=True)}")
     if views:

@@ -76,8 +76,8 @@ export default function MainPage() {
               <input
                 className={styles.searchInput}
                 type="text"
-                aria-label="Ссылка на видео"
-                placeholder="Вставьте ссылку на видео"
+                aria-label="Ссылка на видео или пост"
+                placeholder="Вставьте ссылку на видео или пост"
                 value={searchQuery}
                 onChange={handleQueryChange}
                 onKeyDown={handleSearchKeyDown}
@@ -123,12 +123,19 @@ export default function MainPage() {
                   />
                 )}
                 <div className={styles.videoDetails}>
-                  <div className={styles.videoTitle}>{videoData.title}</div>
+                  {videoData.title && <div className={styles.videoTitle}>{videoData.title}</div>}
                   <div className={styles.videoMeta}>
-                    <div className={styles.metaItem}>
-                      <SvgIcon className={styles.metaIcon} svg={personIcon} />
-                      <span>{videoData.uploader}</span>
-                    </div>
+                    {videoData.uploader && (
+                      <div className={styles.metaItem}>
+                        <SvgIcon className={styles.metaIcon} svg={personIcon} />
+                        <span>{videoData.uploader}</span>
+                      </div>
+                    )}
+                    {Boolean(videoData.attachment_count) && (
+                      <span className={styles.metaItem}>
+                        {videoData.photo_count === videoData.attachment_count ? 'Фото' : 'Вложений'}: {videoData.attachment_count}
+                      </span>
+                    )}
                     {videoData.duration && (
                       <div className={styles.metaItem}>
                         <SvgIcon className={styles.metaIcon} svg={scheduleIcon} />
@@ -148,7 +155,7 @@ export default function MainPage() {
               {videoData.formats.length > 0 && (
                 <div className={styles.qualitySection}>
                   <div className={styles.qualityHeading}>
-                    <div className={styles.qualityHeader}>Качество</div>
+                    <div className={styles.qualityHeader}>{videoData.attachment_count ? 'Вложения' : 'Качество'}</div>
                     <div className={styles.qualityPlatform}>
                       <PlatformIcon platform={videoData.platform} />
                       <span>{videoData.platform_name}</span>
@@ -202,7 +209,7 @@ export default function MainPage() {
                   disabled={isCancelling || !selectedFormat}
                   onClick={() => void (isDownloadBusy ? cancelDownloadFlow() : downloadCurrentVideo())}
                 >
-                  {isDownloadBusy ? 'Отменить' : 'Скачать'}
+                  {isDownloadBusy ? 'Отменить' : selectedFormat?.kind === 'gallery' ? 'Скачать ZIP' : 'Скачать'}
                 </button>
               </div>
             </>

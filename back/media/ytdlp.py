@@ -63,7 +63,7 @@ def download_from_info(info, ydl_opts):
         return ydl.process_ie_result(info, download=True)
 
 
-def extract_info(url, ydl_opts, download=False):
+def extract_info(url, ydl_opts, download=False, *, process=True):
     """Запускает yt-dlp для одного видео с выбранными настройками и режимом скачивания."""
     with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-        return ydl.extract_info(get_video_url(url), download=download)
+        return ydl.extract_info(get_video_url(url), download=download, process=process)

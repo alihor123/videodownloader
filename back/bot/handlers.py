@@ -5,7 +5,12 @@ import time
 from contextlib import suppress
 from dataclasses import dataclass, field
 from html import escape
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from uuid import uuid4
+from zipfile import ZipFile
+
+import aiofiles
 
 from aiogram import Bot, Dispatcher, F
 from aiogram.client.default import DefaultBotProperties
@@ -86,7 +91,7 @@ class Job:
             return
         self.next_edit = now + 3
         try:
-            await self.edit_status(self.progress_text(text), ui.cancel(self.key, not self.manual))
+            await self.edit_status(self.progress_text(text), ui.cancel(self.key, self.can_choose_quality()))
             self.last_text = text
         except TelegramRetryAfter as error:
             self.next_edit = now + error.retry_after
@@ -121,10 +126,56 @@ class Job:
                 pass
         await self.edit_status(caption, markup)
 
+    def can_choose_quality(self):
+        if self.manual or self.selected is None:
+            return False
+        item = self.items[self.selected]
+        return item["kind"] != "gallery" and not item.get("original")
+
+    async def deliver_gallery(self, path, cloud, caption):
+        # Имена берём из архива, но распаковываем только в собственный временный каталог.
+        with TemporaryDirectory(dir=path.parent) as directory, ZipFile(path) as archive:
+            files = []
+            for entry in archive.infolist():
+                photo = Path(directory) / Path(entry.filename).name
+                with archive.open(entry) as source:
+                    async with aiofiles.open(photo, "wb") as target:
+                        while chunk := source.read(256 * 1024):
+                            await target.write(chunk)
+                files.append(photo)
+
+            media = [
+                (InputMediaVideo if photo.suffix == ".mp4" else InputMediaPhoto)(
+                    media=FSInputFile(photo) if cloud else photo.as_uri(),
+                    caption=caption if index == 0 else None, parse_mode="HTML",
+                )
+                for index, photo in enumerate(files)
+            ]
+            if len(media) == 1:
+                await self.status.edit_media(media=media[0], request_timeout=1800)
+                return
+
+            sent = []
+            try:
+                while media:
+                    # Telegram принимает от двух до десяти файлов в одном альбоме.
+                    size = 9 if len(media) == 11 else 10
+                    album = self.message.answer_media_group(media[:size])
+                    sent.extend(await self.message.bot(album, request_timeout=1800))
+                    media = media[size:]
+            except (Exception, asyncio.CancelledError):
+                for message in sent:
+                    await remove(message)
+                raise
+            await remove(self.status)
+
     async def deliver(self, path, item, cloud, caption):
         self.sending = True
         with suppress(TelegramAPIError):
             await self.edit_status("📤 Отправляем в Telegram…")
+        if item["kind"] == "gallery":
+            await self.deliver_gallery(path, cloud, caption)
+            return
         # Локальный Bot API сам читает файл по пути.
         media = FSInputFile(path) if cloud else path.as_uri()
         options = dict(media=media, caption=caption, parse_mode="HTML")
@@ -186,12 +237,15 @@ class Job:
                         self.items = ui.formats(self.info, client.limit)
                         if not self.items:
                             raise MediaError(ui.TOO_LARGE if self.info.get("formats") else "Нет доступных форматов.")
-                        if not self.manual:
+                        if len(self.items) == 1 and (self.items[0]["kind"] == "gallery" or self.items[0].get("original")):
+                            self.selected = 0
+                        elif not self.manual:
                             self.selected = ui.automatic_index(self.items, self.info.get("platform"), self.url)
                         if self.selected is None:
                             await self.show_choices()
                         else:
-                            await self.show_card(self.progress_text("Готовим файл…"), ui.cancel(self.key, True))
+                            text = "Готовим фото…" if self.items[self.selected]["kind"] == "gallery" else "Готовим файл…"
+                            await self.show_card(self.progress_text(text), ui.cancel(self.key, self.can_choose_quality()))
                         if self.delete_command:
                             self.delete_command = False
                             chat = self.message.chat
@@ -219,7 +273,7 @@ class Job:
         text = "🔎 Получаем информацию…"
         if self.selected is not None:
             text = self.progress_text("Готовим файл…")
-        await self.edit_status(text, ui.cancel(self.key, not self.manual and self.selected is not None))
+        await self.edit_status(text, ui.cancel(self.key, self.can_choose_quality()))
         self.task = asyncio.create_task(self.execute(settings, db))
         self.task.add_done_callback(self.on_done)
 

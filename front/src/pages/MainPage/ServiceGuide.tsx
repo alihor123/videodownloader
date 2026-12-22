@@ -28,6 +28,7 @@ const SUPPORTED_PLATFORMS: Platform[] = [
   { id: 'twitter', name: 'X / Twitter' },
   { id: 'tiktok', name: 'TikTok' },
   { id: 'instagram', name: 'Instagram' },
+  { id: 'threads', name: 'Threads' },
 ]
 
 export function PlatformIcon({ platform }: { platform: PlatformId }) {
@@ -74,22 +75,21 @@ export default function ServiceGuide() {
   return (
     <section className={styles.guide} aria-labelledby="guide-title">
       <div className={styles.guideIntro}>
-        <h1 id="guide-title">Скачать видео по ссылке</h1>
+        <h1 id="guide-title">Скачать видео и фото по ссылке</h1>
         <p>
-          a4loader помогает скачать публичные видео с YouTube, Rutube, VK Видео, TikTok, Instagram и X / Twitter.
-          Вставьте ссылку, выберите качество — подготовим файл для загрузки.
+          Вставьте ссылку на видео или фотопост. Фото из Instagram, TikTok, X, VK и Threads скачиваются в папке внутри ZIP.
         </p>
       </div>
       <div className={styles.guideHeader}>
-        <h2>Как скачать видео</h2>
+        <h2>Как скачать</h2>
       </div>
       <div className={styles.guideSteps}>
         <GuideStep icon={linkIcon} title="Скопируйте ссылку">
-          Откройте видео, скопируйте ссылку и вставьте её в поле поиска.
+          Скопируйте ссылку на видео или пост и вставьте её в поле поиска.
         </GuideStep>
         <StepArrow />
         <GuideStep icon={qualityIcon} title="Выберите качество">
-          Выберите видео со звуком, аудио или видео без звука, если оно доступно.
+          Для видео выберите доступное качество. Фотопост скачивается целиком.
         </GuideStep>
         <StepArrow />
         <GuideStep icon={downloadIcon} title="Скачайте файл">
@@ -104,7 +104,7 @@ export default function ServiceGuide() {
           <PlatformBadge key={platform.id} platform={platform} />
         ))}
       </div>
-      <p className={styles.guideNote}>Поддерживаются только публичные видео. Ролики с ограниченным доступом и возрастной плашкой скачать нельзя.</p>
+      <p className={styles.guideNote}>Поддерживаются публичные видео и фотопосты.</p>
     </section>
   )
 }

@@ -4,7 +4,7 @@ import type { MediaFormat, MediaInfo, MediaTask } from './media.types'
 export const DOWNLOAD_TASK_POLL_INTERVAL_MS = 1_000
 
 export async function getVideoInfo(url: string, taskId: string, signal: AbortSignal): Promise<MediaInfo> {
-  const response = await Api.fetchPost('/media/info', { url, task_id: taskId, include_video_only: true }, {}, signal, true)
+  const response = await Api.fetchPost('/media/info', { url, task_id: taskId, include_video_only: true, include_gallery: true }, {}, signal, true)
   return response.json() as Promise<MediaInfo>
 }
 
