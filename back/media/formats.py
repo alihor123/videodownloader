@@ -1,6 +1,7 @@
 """Чистые функции для отображения и выбора медиаформатов."""
 import re
 import urllib.parse
+from html import unescape
 
 from media.platforms import is_vk_clip
 
@@ -184,6 +185,15 @@ def clean_post_title(value, *authors):
                             title, re.IGNORECASE):
                 return None
     return title
+
+
+def vk_post_text(value):
+    """Преобразует разметку публичной записи VK в обычный текст."""
+    text = unescape(value or "")
+    text = re.sub(r"[ \t]*<br\s*/?>[ \t]*", "\n", text, flags=re.IGNORECASE)
+    text = re.sub(r"\[(?:id|club|public|event)\d+\|([^\[\]|\r\n]+)\]", r"\1", text)
+    text = re.sub(r"\[#alias\|[^\[\]|\r\n]*\|(https?://[^\s\[\]|]+)\]", r"\1", text)
+    return clean_post_title(text)
 
 
 def get_display_title(info, platform: str, *, telegram: bool = False, url=None) -> str | None:

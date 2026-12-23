@@ -5,7 +5,7 @@ from html import unescape
 
 from gallery_dl.extractor.twitter import TwitterTweetExtractor
 
-from media.formats import clean_post_title
+from media.formats import vk_post_text
 
 
 class TweetPost(TwitterTweetExtractor):
@@ -44,15 +44,19 @@ def vk_wall_item(page, post_id):
 
 
 def vk_post(source, resolve_video):
-    _, owner, number = source.groups
+    domain, owner, number = source.groups
     post_id = f"{owner}_{number}"
-    page = source.request(f"{source.root}/wall{post_id}").text
-    item = vk_wall_item(page, post_id)
-    if not item:
+    fallback = "com" if domain == "ru" else "ru"
+    # VK может вернуть оболочку страницы без данных записи на одном домене.
+    for zone in (domain, fallback):
+        page = source.request(f"https://vk.{zone}/wall{post_id}", fatal=False)
+        if page.ok and (item := vk_wall_item(page.text, post_id)):
+            break
+    else:
         return None
 
     assets = []
-    title = clean_post_title(item.get("text"))
+    title = vk_post_text(item.get("text"))
     for attachment in item.get("attachments") or []:
         kind = attachment.get("type")
         data = attachment.get(kind) or {}

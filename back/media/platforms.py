@@ -51,7 +51,11 @@ def normalize_platform_url(url, platform):
         parsed = urlsplit(url)
         wall = next((value for value in parse_qs(parsed.query).get("w", [])
                      if re.fullmatch(r"wall-?\d+_\d+", value)), None)
-        return f"https://vk.com/{wall}" if wall else url
+        if not wall:
+            return url
+        host = (parsed.hostname or "").rstrip(".")
+        domain = "vk.ru" if host == "vk.ru" or host.endswith(".vk.ru") else "vk.com"
+        return f"https://{domain}/{wall}"
     if platform["id"] != "rutube":
         return url
 

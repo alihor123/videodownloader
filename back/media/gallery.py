@@ -9,7 +9,7 @@ from zipfile import ZipFile
 
 import httpx
 
-from media.formats import clean_post_title
+from media.formats import clean_post_title, vk_post_text
 from media.platforms import detect_platform
 
 
@@ -61,7 +61,7 @@ def is_gallery_asset_url(url, platform):
 
 def gallery_metadata(data, platform):
     if platform == "vk":
-        return clean_post_title(data.get("wall", {}).get("description")), None
+        return vk_post_text(data.get("wall", {}).get("description")), None
     if platform == "twitter":
         text = re.sub(r"(?:\s+|^)https?://t\.co/\w+$", "", data.get("content") or "")
         author = data.get("author") or data.get("user") or {}

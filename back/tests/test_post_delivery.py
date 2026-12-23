@@ -4,7 +4,7 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import AsyncMock, Mock, patch
+from unittest.mock import AsyncMock, Mock, call, patch
 from uuid import uuid4
 from zipfile import ZipFile
 
@@ -15,7 +15,8 @@ from bot.handlers import Dialogs, Job
 from bot.media_client import MediaClient
 from config import settings
 from media import router, tasks
-from media.gallery import GalleryError, extract_gallery, write_gallery
+from media.gallery import GalleryError, extract_gallery, gallery_metadata, write_gallery
+from media.platforms import detect_platform, normalize_platform_url
 from media.threads import instagram_attachment
 from media.social_posts import vk_post
 
@@ -90,7 +91,10 @@ class AlbumTests(unittest.TestCase):
 
     def test_vk_only_reads_requested_post_and_keeps_mixed_order(self):
         source = Mock(root="https://vk.com", groups=("com", "-42", "8"))
-        item = {"owner_id": -42, "id": 8, "text": "Подпись", "attachments": [
+        text = ("Подпись &amp; текст<br><BR />Сюжет [club42|Мегаполис].<br>"
+                "[#alias|example.com/news...|https://example.com/news] #Новости")
+        title = "Подпись & текст\n\nСюжет Мегаполис.\nhttps://example.com/news #Новости"
+        item = {"owner_id": -42, "id": 8, "text": text, "attachments": [
             {"type": "video", "video": {"owner_id": -42, "id": 99}},
             {"type": "doc", "doc": {"ext": "gif", "preview": {"video": {"src": "https://vk.com/a.mp4"}}}},
             {"type": "photo", "photo": {"sizes": [{"url": "https://vk.com/p.jpg"}]}},
@@ -99,9 +103,28 @@ class AlbumTests(unittest.TestCase):
         source.request.return_value.text = json.dumps({"apiPrefetchCache": calls})
         resolve = Mock(return_value={"kind": "video", "url": "https://vk.com/v.mp4"})
         post = vk_post(source, resolve)
+        source.request.assert_called_once_with("https://vk.com/wall-42_8", fatal=False)
         resolve.assert_called_once_with("https://vk.com/video-42_99")
         self.assertEqual([asset["kind"] for asset in post["assets"]], ["video", "animation", "photo"])
-        self.assertEqual(post["title"], "Подпись")
+        self.assertEqual(post["title"], title)
+        self.assertEqual(gallery_metadata({"wall": {"description": text}}, "vk"), (title, None))
+
+    def test_vk_tries_alternate_domain_when_post_is_missing(self):
+        item = {"owner_id": -42, "id": 8, "text": "Подпись"}
+        page = json.dumps({"apiPrefetchCache": [
+            {"method": "wall.getById", "response": {"items": [item]}},
+        ]})
+        for first, second in (("ru", "com"), ("com", "ru")):
+            with self.subTest(first=first):
+                url = f"https://vk.{first}/example?w=wall-42_8"
+                self.assertEqual(normalize_platform_url(url, detect_platform(url)), f"https://vk.{first}/wall-42_8")
+                source = Mock(groups=(first, "-42", "8"))
+                source.request.side_effect = [Mock(ok=True, text="<html>VK</html>"), Mock(ok=True, text=page)]
+                self.assertEqual(vk_post(source, Mock())["text"], "Подпись")
+                self.assertEqual(source.request.call_args_list, [
+                    call(f"https://vk.{first}/wall-42_8", fatal=False),
+                    call(f"https://vk.{second}/wall-42_8", fatal=False),
+                ])
 
 
 class BotPostTests(unittest.IsolatedAsyncioTestCase):
