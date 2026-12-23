@@ -35,6 +35,18 @@ class StorageTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(await self.storage.is_admin(200))
         self.assertFalse(await self.storage.add_admin(200))
 
+    async def test_bans_for_unseen_ids_persist_and_user_ban_takes_priority(self):
+        for target in (-200, 42, 42):
+            await self.storage.set_ban(target, True)
+        await self.storage.close()
+        await self.storage.open()
+        self.assertEqual(await self.storage.banned_target(42, -200), 42)
+        self.assertEqual(await self.storage.banned_target(43, -200), -200)
+        self.assertEqual(await self.storage.banned_target(42, 42), 42)
+        await self.storage.set_ban(42, False)
+        self.assertIsNone(await self.storage.banned_target(42, -201))
+        self.assertEqual(await self.storage.banned_target(42, -200), -200)
+
     async def test_stats_count_users_and_requests(self):
         await self.storage.touch(self.make_user(200, "Пользователь"))
         request_id = await self.storage.begin(200, "youtube", {"height": 720, "kind": "video"})

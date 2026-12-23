@@ -3,7 +3,7 @@ from html import escape
 from pathlib import Path
 
 from aiogram.types import User
-from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String, and_, func, inspect, select, update
+from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String, and_, delete, func, inspect, select, update
 from sqlalchemy.engine import Connection
 from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
@@ -59,6 +59,13 @@ class BotGroup(Base):
     chat_id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=False)
     title: Mapped[str] = mapped_column(String(255), nullable=False)
     hide_caption: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+
+
+class BotBan(Base):
+    __tablename__ = "bot_bans"
+
+    # Telegram использует положительные ID для людей и отрицательные для групп.
+    target_id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=False)
 
 
 class DownloadRequest(Base):
@@ -146,6 +153,20 @@ class Storage:
         if self._sessions is None:
             raise RuntimeError("Storage is not open")
         return self._sessions()
+
+    async def banned_target(self, user_id: int, chat_id: int) -> int | None:
+        async with self._session() as session:
+            return await session.scalar(
+                select(BotBan.target_id).where(BotBan.target_id.in_((user_id, chat_id)))
+                .order_by(BotBan.target_id.desc()).limit(1)
+            )
+
+    async def set_ban(self, target_id: int, enabled: bool) -> None:
+        async with self._session() as session:
+            statement = (insert(BotBan).values(target_id=target_id).on_conflict_do_nothing() if enabled
+                         else delete(BotBan).where(BotBan.target_id == target_id))
+            await session.execute(statement)
+            await session.commit()
 
     async def touch(self, user: User) -> None:
         now = datetime.now(timezone.utc)

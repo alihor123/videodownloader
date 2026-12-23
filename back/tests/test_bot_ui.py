@@ -88,12 +88,12 @@ class BotUiTests(unittest.TestCase):
     def test_media_caption_links_to_original_after_sender(self):
         sender = User(id=42, is_bot=False, first_name="Имя", username="tester")
         url = 'https://youtu.be/example?x=1&y="2"'
-        link = '<a href="https://youtu.be/example?x=1&amp;y=&quot;2&quot;">Источник</a>'
+        link = '<a href="https://youtu.be/example?x=1&amp;y=&quot;2&quot;">Источник (youtube)</a>'
         self.assertEqual(
-            ui.media_caption("Клип", sender, source_url=url),
+            ui.media_caption("Клип", sender, source_url=url, platform="youtube"),
             f"<b>Клип</b>\n\nОт @tester\n{link}\n\n{ui.CAPTION}",
         )
-        self.assertEqual(ui.media_caption(None, source_url=url, show_signature=False), link)
+        self.assertEqual(ui.media_caption(None, source_url=url, platform="youtube", show_signature=False), link)
 
     def test_long_original_url_keeps_full_target(self):
         title = "🎬" * 300

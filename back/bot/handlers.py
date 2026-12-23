@@ -39,6 +39,16 @@ GROUP_LINK = re.compile(r"\s*https?://\S+\s*\Z", re.IGNORECASE)
 GROUP_CHAT_TYPES = {ChatType.GROUP, ChatType.SUPERGROUP}
 GROUP_ACTION = re.compile(r"groups:([0-9]{1,6})(?::(-[0-9]{1,16}))?")
 SETTINGS_ACTION = re.compile(r"settings:(-[0-9]{1,16}):(auto_download|delete_source|show_sender|signature):([01])")
+BAN_ARGUMENT = re.compile(r"(-?[1-9][0-9]{0,15})(?:\s+(off))?", re.IGNORECASE)
+
+
+async def download_block(db, user_id, chat_id):
+    target = await db.banned_target(user_id, chat_id)
+    if target == user_id:
+        return ui.USER_BLOCKED
+    if target == chat_id:
+        return ui.GROUP_BLOCKED
+    return None
 
 
 async def remove(message):
@@ -186,7 +196,9 @@ class Job:
             if (await db.get_chat_settings(chat.id)).show_sender:
                 sender = self.message.from_user
             show_signature = not await db.group_hides_caption(chat.id)
-        return ui.media_caption(title, sender, source_url=self.url, show_signature=show_signature)
+        return ui.media_caption(
+            title, sender, source_url=self.url, platform=self.info.get("platform"), show_signature=show_signature,
+        )
 
     async def delete_source(self, db):
         if self.delete_command:
@@ -251,6 +263,8 @@ class Job:
                 if client.size > client.limit:
                     raise FileTooLarge()
                 caption = await self.caption(db, self.info.get("title"))
+                if reason := await download_block(db, self.message.from_user.id, chat.id):
+                    raise MediaError(reason)
                 await self.deliver(path, item, settings.telegram_cloud_mode, caption)
                 result = "sent"
             finally:
@@ -265,6 +279,9 @@ class Job:
             await db.finish(record, result, client.task_id, client.mode, client.size)
 
     async def execute(self, settings, db):
+        if reason := await download_block(db, self.message.from_user.id, self.message.chat.id):
+            await self.edit_status(ui.error(reason))
+            return
         client = MediaClient(settings, self.message.from_user.id)
         self.last_text = ""
         self.next_edit = 0
@@ -411,6 +428,33 @@ class Dialogs:
             else:
                 await self.show_groups(query.message.edit_text, int(page))
 
+    async def ban_command(self, message: Message, command: CommandObject):
+        user = message.from_user
+        if not user or message.sender_chat or not await self.db.is_admin(user.id):
+            return await message.answer(ui.error("Эта команда доступна админам бота."))
+        match = BAN_ARGUMENT.fullmatch((command.args or "").strip())
+        if not match:
+            return await message.answer(
+                "Укажи Telegram ID пользователя или группы.\n"
+                "<code>/ban ID</code> блокирует скачивание.\n"
+                "<code>/ban ID off</code> снимает блокировку."
+            )
+        target = int(match[1])
+        enabled = match[2] is None
+        await self.db.set_ban(target, enabled)
+        if enabled:
+            # У пользователя могут быть задачи из нескольких чатов.
+            affected = [self.jobs.pop(key) for key in list(self.jobs) if target in key]
+            reason = ui.USER_BLOCKED if target > 0 else ui.GROUP_BLOCKED
+            for job in affected:
+                job.after_success = None
+                await job.stop()
+                if job.status:
+                    with suppress(TelegramAPIError):
+                        await job.edit_status(ui.error(reason))
+        result = "Скачивание заблокировано" if enabled else "Блокировка снята"
+        await message.answer(f"✅ {result}. ID <code>{target}</code>.")
+
     async def command_download(self, message: Message, command: CommandObject):
         await self.handle_download_command(message, command.command, command.args or "")
 
@@ -544,6 +588,8 @@ class Dialogs:
             return await message.answer("Пришлите одну ссылку на видео.")
         manual, url = match.groups()
 
+        if reason := await download_block(self.db, message.from_user.id, message.chat.id):
+            return await message.answer(ui.error(reason))
         job = self.jobs.get((message.chat.id, message.from_user.id))
         if job and job.after_success:
             return await message.answer("Следующая ссылка уже в очереди. Дождись загрузки.")
@@ -569,6 +615,9 @@ class Dialogs:
 
         key, _, index = data.partition(":")
         dialog_key = (query.message.chat.id, query.from_user.id)
+        if action in {"pick", "retry", "choose", "reset", "queue", "replace"}:
+            if reason := await download_block(self.db, query.from_user.id, query.message.chat.id):
+                return await query.answer(reason, show_alert=True)
         job = self.jobs.get(dialog_key)
         prompt = action in {"replace", "keep", "queue"}
         current = (job.prompt if prompt else job.status) if job else None
@@ -621,6 +670,7 @@ class Dialogs:
 
 def register_handlers(dp: Dispatcher, dialogs: Dialogs):
     chat_filter = F.chat.type.in_(GROUP_CHAT_TYPES | {ChatType.PRIVATE})
+    dp.message.register(dialogs.ban_command, chat_filter, Command("ban", ignore_case=True))
     dp.message.register(dialogs.command_download, chat_filter, Command("dl", "all", ignore_case=True))
     dp.message.register(dialogs.bare_download, chat_filter, F.text.regexp(BARE_DOWNLOAD).as_("bare"))
     group_filter = F.chat.type.in_(GROUP_CHAT_TYPES)

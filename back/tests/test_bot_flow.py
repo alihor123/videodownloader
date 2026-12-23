@@ -17,11 +17,49 @@ from app import app
 from bot import ui
 from bot.handlers import Dialogs, Job, register_handlers
 from bot.media_client import MediaClient, MediaError
+from bot.storage import Storage
 from config import settings
 from media import tasks
 
 
 class TelegramTests(unittest.IsolatedAsyncioTestCase):
+    async def test_system_ban_stops_downloads_and_blocks_group_and_user_requests(self):
+        url = "https://youtu.be/uMDILUrRK-k"
+        with tempfile.TemporaryDirectory() as folder:
+            db = Storage(Path(folder) / "bot.db", owner_id=100)
+            await db.open()
+            self.addAsyncCleanup(db.close)
+            dialogs = Dialogs(settings, db)
+            group = Chat(id=-200, type="supergroup")
+            user = User(id=42, is_bot=False, first_name="Alice")
+            request = AsyncMock(chat=group, from_user=user)
+            operator = AsyncMock(chat=group, from_user=user, sender_chat=None)
+            await dialogs.ban_command(operator, CommandObject(prefix="/", command="ban", args="42"))
+            self.assertIsNone(await db.banned_target(42, group.id))
+            operator.from_user = User(id=100, is_bot=False, first_name="Owner")
+            old = AsyncMock(status=None, after_success=AsyncMock())
+            dialogs.jobs[(group.id, user.id)] = old
+            await dialogs.ban_command(operator, CommandObject(prefix="/", command="ban", args="42"))
+            old.stop.assert_awaited_once()
+            self.assertIsNone(old.after_success)
+            self.assertFalse(dialogs.jobs)
+            with patch.object(dialogs, "search", new_callable=AsyncMock) as search:
+                await dialogs.download_link(request, url)
+                request.answer.assert_awaited_once_with(ui.error(ui.USER_BLOCKED))
+                query = AsyncMock(data="pick:old:0", message=request, from_user=user)
+                await dialogs.callback(query)
+                query.answer.assert_awaited_once_with(ui.USER_BLOCKED, show_alert=True)
+                await dialogs.ban_command(operator, CommandObject(prefix="/", command="ban", args="42 off"))
+                await dialogs.ban_command(operator, CommandObject(prefix="/", command="ban", args="-200"))
+                request.answer.reset_mock()
+                await dialogs.download_link(request, url)
+                request.answer.assert_awaited_once_with(ui.error(ui.GROUP_BLOCKED))
+                search.assert_not_awaited()
+                await dialogs.ban_command(operator, CommandObject(prefix="/", command="ban", args="-200 off"))
+                await dialogs.download_link(request, url)
+                search.assert_awaited_once_with(request, url, False, False)
+            await db.close()
+
     async def test_private_task_access_and_cancel(self):
         headers = {"Authorization": "Bearer test", "X-Telegram-User-Id": "123"}
         task_id = uuid4()
@@ -85,7 +123,7 @@ class TelegramTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(client.limit, ui.LIMIT)
                 media = job.status.edit_media.await_args.kwargs["media"]
                 self.assertEqual(media.type, kind)
-                original = f'<a href="{job.url}">Источник</a>'
+                original = f'<a href="{job.url}">Источник (youtube)</a>'
                 self.assertEqual(
                     media.caption, f"<b>Проверка</b>\n\nОт @tester\n{original}" if hidden
                     else f"<b>Проверка</b>\n\n{original}\n\n{ui.CAPTION}",

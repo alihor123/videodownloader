@@ -30,6 +30,8 @@ HELP = (
 WELCOME = "👋 <b>Привет! Это trueloader</b>\n\n" + HELP
 TOO_LARGE = "Блин, извини! Видео слишком большое. Telegram не позволяет отправить его целиком."
 CAPTION = "Скачано с помощью @trueloaderbot"
+USER_BLOCKED = "Вы заблокированы системой."
+GROUP_BLOCKED = "Эта группа заблокирована системой."
 LIMIT = 2000 * 1024 * 1024
 CLOUD_LIMIT = 50 * 1024 * 1024
 AUTO_LIMIT = 50 * 1024 * 1024
@@ -44,7 +46,8 @@ def error(text: str) -> str:
 
 
 def media_caption(
-    title: str | None, sender=None, *, source_url: str | None = None, show_signature: bool = True,
+    title: str | None, sender=None, *, source_url: str | None = None, platform: str | None = None,
+    show_signature: bool = True,
 ) -> str | None:
     lines = []
     title = (title or "").strip()[:300]
@@ -55,7 +58,9 @@ def media_caption(
         name = f"@{sender.username}" if sender.username else sender.full_name[:60]
         source_lines.append(f"От {escape(name)}")
     if source_url:
-        source_lines.append(f'<a href="{escape(source_url, quote=True)}">Источник</a>')
+        platform = "x" if platform == "twitter" else platform
+        label = f"Источник ({escape(platform)})" if platform else "Источник"
+        source_lines.append(f'<a href="{escape(source_url, quote=True)}">{label}</a>')
     if source_lines:
         lines.append("\n".join(source_lines))
     if show_signature:
