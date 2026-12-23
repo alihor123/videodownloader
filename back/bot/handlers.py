@@ -377,27 +377,29 @@ class Dialogs:
         user_id = message.from_user.id
         await self.db.touch(message.from_user)
         text = (message.text or "").strip()
-        command, _, argument = text.partition(" ")
-        command = command.split("@")[0]
+        command, *args = text.split(maxsplit=1) or [""]
+        command = command.split("@", 1)[0].lower()
         if command in {"/start", "/help"}:
             text = ui.HELP if command == "/help" else ui.WELCOME
             return await message.answer(text, link_preview_options=LinkPreviewOptions(is_disabled=True))
         if command in {"/stats", "/users", "/groups"}:
             if not await self.db.is_admin(user_id):
-                return await message.answer(ui.error("Эта команда доступна админам бота."))
+                return
             if command == "/groups":
                 return await self.show_groups(message.answer, page=0)
             report = await self.db.users() if command == "/users" else await self.db.stats()
             return await message.answer(report)
         if command == "/add_admin":
             if user_id != self.settings.telegram_owner_id:
-                return await message.answer(ui.error("Эта команда доступна владельцу бота."))
-            argument = argument.strip()
+                return
+            argument = args[0] if args else ""
             if not argument.isdecimal() or len(argument) > 16:
                 return await message.answer(ui.error("Укажи числовой Telegram ID.") + "\n<code>/add_admin 123456789</code>")
             added = await self.db.add_admin(int(argument))
             result = "✅ Права выданы." if added else ui.error("Пользователь уже админ или ещё не запускал бота.")
             return await message.answer(result)
+        if command in {"/settings", "/ban"}:
+            return
         await self.download_link(message, text)
 
     async def show_groups(self, respond, page: int):
@@ -410,7 +412,7 @@ class Dialogs:
 
     async def group_settings_callback(self, query: CallbackQuery, bot: Bot):
         if not await self.db.is_admin(query.from_user.id):
-            return await query.answer(ui.error("Эта кнопка доступна админам бота."))
+            return await query.answer()
         action = GROUP_ACTION.fullmatch(query.data or "")
         if not action:
             return await query.answer(ui.error("Эта кнопка уже устарела."))
@@ -431,7 +433,7 @@ class Dialogs:
     async def ban_command(self, message: Message, command: CommandObject):
         user = message.from_user
         if not user or message.sender_chat or not await self.db.is_admin(user.id):
-            return await message.answer(ui.error("Эта команда доступна админам бота."))
+            return
         match = BAN_ARGUMENT.fullmatch((command.args or "").strip())
         if not match:
             return await message.answer(
@@ -520,9 +522,9 @@ class Dialogs:
             else:
                 allowed = await self.can_manage_chat(bot, chat.id, message.from_user)
         except TelegramAPIError:
-            return await message.answer(ui.error("Не удалось проверить права. Добавь бота в админы группы."))
+            return
         if not allowed:
-            return await message.answer(ui.error("Эта команда доступна админам группы и videoloader."))
+            return
         await self.show_chat_settings(message.answer, bot, chat.id, title=chat.title or "Группа")
 
     async def close_settings(self, query: CallbackQuery, bot: Bot):
@@ -537,29 +539,30 @@ class Dialogs:
                 await remove(query.message)
 
     async def settings_callback(self, query: CallbackQuery, bot: Bot):
+        chat = query.message.chat
+        private = chat.type == ChatType.PRIVATE
+        try:
+            if private:
+                allowed = await self.db.is_admin(query.from_user.id)
+            else:
+                allowed = await self.can_manage_chat(bot, chat.id, query.from_user)
+        except TelegramAPIError:
+            return await query.answer()
+        if not allowed:
+            return await query.answer()
+
         action = SETTINGS_ACTION.fullmatch(query.data or "")
         if not action:
             return await query.answer(ui.error("Эта кнопка уже устарела."))
         chat_id, setting, enabled = action.groups()
         chat_id = int(chat_id)
-        chat = query.message.chat
-
         group = None
-        if chat.type == ChatType.PRIVATE:
-            if not await self.db.is_admin(query.from_user.id):
-                return await query.answer(ui.error("Эта кнопка доступна админам бота."))
+        if private:
             group = await self.db.get_group(chat_id)
             if group is None:
                 return await query.answer(ui.error("Группа не найдена."))
-        else:
-            if chat.id != chat_id or setting == "signature":
-                return await query.answer(ui.error("Эта кнопка недоступна в группе."))
-            try:
-                allowed = await self.can_manage_chat(bot, chat_id, query.from_user)
-            except TelegramAPIError:
-                return await query.answer(ui.error("Не удалось проверить права."))
-            if not allowed:
-                return await query.answer(ui.error("Эта кнопка доступна админам группы и videoloader."))
+        elif chat.id != chat_id or setting == "signature":
+            return await query.answer(ui.error("Эта кнопка недоступна в группе."))
 
         show_signature = not group.hide_caption if group else None
         enabled = enabled == "1"

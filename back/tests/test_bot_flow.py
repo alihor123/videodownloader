@@ -36,6 +36,7 @@ class TelegramTests(unittest.IsolatedAsyncioTestCase):
             operator = AsyncMock(chat=group, from_user=user, sender_chat=None)
             await dialogs.ban_command(operator, CommandObject(prefix="/", command="ban", args="42"))
             self.assertIsNone(await db.banned_target(42, group.id))
+            operator.answer.assert_not_awaited()
             operator.from_user = User(id=100, is_bot=False, first_name="Owner")
             old = AsyncMock(status=None, after_success=AsyncMock())
             dialogs.jobs[(group.id, user.id)] = old
@@ -279,6 +280,10 @@ class TelegramTests(unittest.IsolatedAsyncioTestCase):
         )
         chat = Chat(id=-200, type="supergroup", title="Test")
         message = AsyncMock(chat=chat, sender_chat=None)
+        message.from_user = User(id=42, is_bot=False, first_name="Test")
+        await dialogs.settings_command(message, bot)
+        message.answer.assert_not_awaited()
+
         message.from_user = User(id=43, is_bot=False, first_name="Test")
         await dialogs.settings_command(message, bot)
         buttons = message.answer.await_args.kwargs["reply_markup"].inline_keyboard
@@ -291,6 +296,7 @@ class TelegramTests(unittest.IsolatedAsyncioTestCase):
         query.from_user = User(id=42, is_bot=False, first_name="Test")
         await dialogs.settings_callback(query, bot)
         db.set_chat_setting.assert_not_awaited()
+        query.answer.assert_awaited_once_with()
 
         query.from_user = message.from_user
         await dialogs.settings_callback(query, bot)
@@ -450,11 +456,17 @@ class TelegramTests(unittest.IsolatedAsyncioTestCase):
         dialogs = Dialogs(settings, db)
         message = AsyncMock()
         message.from_user.id = 42
-        message.text = "/users"
         db.is_admin.return_value = False
-        await dialogs.message(message)
+        for text in ("/users", "/stats", "/groups", "/add_admin 123", "/settings", "/ban", "/STATS\t123"):
+            message.text = text
+            await dialogs.message(message)
+        message.answer.assert_not_awaited()
         db.users.assert_not_awaited()
+        db.stats.assert_not_awaited()
+        db.list_groups.assert_not_awaited()
+        db.add_admin.assert_not_awaited()
 
+        message.text = "/users"
         db.is_admin.return_value = True
         db.users.return_value = "Список пользователей"
         await dialogs.message(message)
@@ -474,6 +486,7 @@ class TelegramTests(unittest.IsolatedAsyncioTestCase):
         db.is_admin.return_value = False
         await dialogs.message(message)
         await dialogs.group_settings_callback(query, AsyncMock())
+        query.answer.assert_awaited_once_with()
         db.list_groups.assert_not_awaited()
         db.set_group_caption_hidden.assert_not_awaited()
 
