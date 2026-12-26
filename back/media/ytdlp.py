@@ -1,12 +1,11 @@
 """Настройки и запуск yt-dlp; форматирование ответа остаётся в media.formats."""
-import urllib.parse
-
 import yt_dlp
 
 from config import settings
 from media.formats import (
     get_download_format,
 )
+from media.platforms import get_video_url
 
 
 YDL_COMMON_OPTS = {
@@ -45,16 +44,6 @@ def get_download_ydl_opts(height, file_ext, download_path, progress_hook, kind="
         options["merge_output_format"] = "mp4"
         options["postprocessor_args"] = {"ffmpeg": ["-c:v", "copy", "-c:a", "aac"]}
     return options
-
-
-def get_video_url(url):
-    """Убирает playlist из YouTube-ссылки, когда в ней уже указан ролик."""
-    parsed_url = urllib.parse.urlsplit(url)
-    query = urllib.parse.parse_qsl(parsed_url.query, keep_blank_values=True)
-    if not any(key == "v" and value for key, value in query):
-        return url
-    query = [(key, value) for key, value in query if key != "list"]
-    return urllib.parse.urlunsplit(parsed_url._replace(query=urllib.parse.urlencode(query)))
 
 
 def download_from_info(info, ydl_opts):

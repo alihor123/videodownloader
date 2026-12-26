@@ -19,12 +19,12 @@ from aiogram.filters import Command, CommandObject
 from aiogram.types import (
     BotCommand, BotCommandScopeAllGroupChats, CallbackQuery, FSInputFile,
     InputMediaAnimation, InputMediaAudio, InputMediaDocument, InputMediaPhoto, InputMediaVideo,
-    LinkPreviewOptions, Message, User,
+    LinkPreviewOptions, Message, ReplyParameters, User,
 )
 
 from fastapi import HTTPException
 
-from media.platforms import detect_platform
+from media.platforms import CONTENT_LINK_REQUIRED, content_link_kind
 from rate_limiter import RateLimiter
 
 from . import ui
@@ -81,9 +81,16 @@ class Job:
     def busy(self):
         return self.task and not self.task.done()
 
+    @property
+    def reply_options(self):
+        target = self.message.reply_to_message
+        if self.message.chat.type in GROUP_CHAT_TYPES and isinstance(target, Message):
+            return {"reply_parameters": ReplyParameters(message_id=target.message_id, allow_sending_without_reply=True)}
+        return {}
+
     async def edit_status(self, text, markup=None):
         if self.status is None:
-            self.status = await self.message.answer(text, reply_markup=markup)
+            self.status = await self.message.answer(text, reply_markup=markup, **self.reply_options)
         elif self.status.photo:
             await self.status.edit_caption(caption=text, reply_markup=markup)
         else:
@@ -164,10 +171,13 @@ class Job:
         if audio:
             # Если Telegram отклонил дорожку, оставляем уже доставленный альбом.
             with suppress(TelegramAPIError):
-                await self.message.bot(self.message.answer_audio(upload(audio)), request_timeout=1800)
+                await self.message.bot(
+                    self.message.answer_audio(upload(audio), **self.reply_options), request_timeout=1800,
+                )
 
     async def send_albums(self, media):
         sent = []
+        reply_options = self.reply_options
         try:
             while media:
                 # GIF отправляется отдельно. В альбоме Telegram принимает 2–10 фото и видео.
@@ -176,11 +186,11 @@ class Job:
                     item = media.pop(0)
                     send = {"animation": self.message.answer_animation, "video": self.message.answer_video,
                             "photo": self.message.answer_photo}[item.type]
-                    method = send(item.media, caption=item.caption, parse_mode="HTML")
+                    method = send(item.media, caption=item.caption, parse_mode="HTML", **reply_options)
                     sent.append(await self.message.bot(method, request_timeout=1800))
                 else:
                     size = 9 if count == 11 else min(count, 10)
-                    album = self.message.answer_media_group(media[:size])
+                    album = self.message.answer_media_group(media[:size], **reply_options)
                     sent.extend(await self.message.bot(album, request_timeout=1800))
                     del media[:size]
         except (Exception, asyncio.CancelledError):
@@ -220,8 +230,10 @@ class Job:
         self.sending = True
         preview = LinkPreviewOptions(is_disabled=True)
         for index, chunk in enumerate(chunks):
-            send = self.message.answer if index else self.status.edit_text
-            await send(chunk, link_preview_options=preview)
+            if index:
+                await self.message.answer(chunk, link_preview_options=preview, **self.reply_options)
+            else:
+                await self.status.edit_text(chunk, link_preview_options=preview)
         self.status = None
         await self.delete_source(db)
 
@@ -318,6 +330,13 @@ class Job:
         except Exception as error:
             if isinstance(error, MediaError):
                 reason = str(error)
+                if reason == CONTENT_LINK_REQUIRED:
+                    if self.message.chat.type in GROUP_CHAT_TYPES and GROUP_LINK.fullmatch(self.message.text or ""):
+                        await remove(self.status)
+                        self.status = None
+                    else:
+                        await self.edit_status(reason)
+                    return
             else:
                 logger.warning("Ошибка обработки %s (%s)", client.task_id, type(error).__name__)
                 reason = "Не удалось завершить загрузку. Попробуй ещё раз."
@@ -482,11 +501,7 @@ class Dialogs:
 
     async def group_link(self, message: Message):
         url = message.text.strip()
-        if len(url) > 2048:
-            return
-        try:
-            detect_platform(url)
-        except ValueError:
+        if len(url) > 2048 or not content_link_kind(url):
             return
         if await self.db.auto_download_enabled(message.chat.id):
             await self.handle_download_command(message, "dl", url)
@@ -593,6 +608,8 @@ class Dialogs:
 
         if reason := await download_block(self.db, message.from_user.id, message.chat.id):
             return await message.answer(ui.error(reason))
+        if not content_link_kind(url):
+            return await message.answer(CONTENT_LINK_REQUIRED)
         job = self.jobs.get((message.chat.id, message.from_user.id))
         if job and job.after_success:
             return await message.answer("Следующая ссылка уже в очереди. Дождись загрузки.")

@@ -5,12 +5,12 @@ import re
 import sys
 import time
 from pathlib import Path
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import parse_qs, urljoin, urlsplit
 
 import httpx
 
 from config import settings
-from media.platforms import detect_platform, normalize_platform_url
+from media.platforms import CONTENT_LINK_REQUIRED, content_link_kind, detect_platform, normalize_platform_url
 from media.gallery import (
     GALLERY_EXTRACTORS, GalleryError, download_asset, extract_gallery, is_gallery_asset_url,
     instagram_gallery, is_photo_post, write_gallery,
@@ -25,9 +25,16 @@ from media.ytdlp import (
 )
 
 platform_id = None
-INSTAGRAM_SHARE_PATH = re.compile(r"/share/(?:(?:p|reels?)/)?[A-Za-z0-9_-]+/?")
-INSTAGRAM_VIDEO_PATH = re.compile(r"/(?:[A-Za-z0-9_.]+/)?(?:p|reels?|tv)/[A-Za-z0-9_-]+/?")
 INSTAGRAM_SHARE_ERROR = "Не удалось открыть короткую ссылку Instagram. Пришлите прямую ссылку на ролик."
+SHORT_LINK_ERROR = "Не удалось открыть короткую ссылку. Пришлите прямую ссылку на видео или пост."
+
+
+class ContentLinkRequired(ValueError):
+    pass
+
+
+class ShortLinkUnavailable(ValueError):
+    pass
 
 
 def emit(kind, **values):
@@ -51,10 +58,19 @@ class Logger:
         pass
 
 
+def is_tiktok_region_error(error):
+    reason = str(error).lower()
+    return "cross_border_violation" in reason or re.search(r"\bstatus code 10231\b", reason) is not None
+
+
 def get_user_error(error, platform_id):
     """Не отдаём пользователю технические тексты yt-dlp и платформ."""
     if isinstance(error, GalleryError):
         return str(error)
+    if isinstance(error, ContentLinkRequired):
+        return CONTENT_LINK_REQUIRED
+    if isinstance(error, ShortLinkUnavailable):
+        return SHORT_LINK_ERROR
     reason = str(error).lower()
     if platform_id == "instagram" and str(error) == INSTAGRAM_SHARE_ERROR:
         return INSTAGRAM_SHARE_ERROR
@@ -62,6 +78,8 @@ def get_user_error(error, platform_id):
         "age-restricted", "age restricted", "confirm your age", "age verification",
     )):
         return "Видео с возрастным ограничением пока нельзя скачать"
+    if platform_id == "tiktok" and is_tiktok_region_error(error):
+        return "TikTok ограничил доступ к этому видео в регионе сервера."
     if platform_id == "tiktok" and any(phrase in reason for phrase in (
         "unexpected response from webpage request", "impersonation",
     )):
@@ -85,6 +103,8 @@ def get_user_error(error, platform_id):
 
 def is_proxy_or_ip_error(error):
     """Менять IP имеет смысл только при сетевой или антибот-ошибке."""
+    if isinstance(error, httpx.HTTPStatusError):
+        return error.response.status_code in {403, 407, 429}
     reason = str(error).lower()
     if "authentication failed" in reason and ("socks" in reason or "proxy" in reason):
         return True
@@ -100,6 +120,8 @@ def is_proxy_or_ip_error(error):
 
 def get_proxy_error_kind(error):
     """Короткая причина для статистики; исходный текст yt-dlp не сохраняем."""
+    if isinstance(error, httpx.HTTPStatusError) and error.response.status_code in {403, 429}:
+        return f"http_{error.response.status_code}"
     reason = str(error).lower()
     if "http error 429" in reason or "too many requests" in reason:
         return "http_429"
@@ -164,40 +186,60 @@ def probe_fast_source(url, headers, source_address="0.0.0.0", proxy_url=None, ra
         return False
 
 
-def resolve_instagram_share_url(url, source_address, proxy_url):
-    """Раскрывает только ссылки Instagram /share/ перед передачей в yt-dlp."""
-    parsed = urlsplit(url)
-    hosts = {"instagram.com", "www.instagram.com"}
-    if parsed.hostname not in hosts or not INSTAGRAM_SHARE_PATH.fullmatch(parsed.path):
-        return url
-
-    url = f"https://www.instagram.com{parsed.path}"
-    if parsed.query:
-        url += f"?{parsed.query}"
+def resolve_short_content_url(url, source_address, proxy_url):
+    """Читаем редиректы без тела и останавливаемся на первой ссылке на пост."""
+    platform = detect_platform(url)
+    origin = platform["id"]
+    parsed = urlsplit(normalize_platform_url(url, platform))
+    host = {"instagram": "www.instagram.com", "threads": "www.threads.com"}.get(origin, parsed.hostname)
+    allow_other_platforms = parsed.hostname == "t.co"
+    url = parsed._replace(scheme="https", netloc=host, fragment="").geturl()
     transport = httpx.HTTPTransport(local_address=source_address, proxy=proxy_url)
     with httpx.Client(
         transport=transport, timeout=8, follow_redirects=False, trust_env=False,
     ) as client:
-        for _ in range(3):
+        visited = set()
+        for _ in range(4):
+            if url in visited:
+                break
+            visited.add(url)
             with client.stream("GET", url, headers={"User-Agent": "Mozilla/5.0"}) as response:
+                if response.status_code in {403, 407, 429}:
+                    response.raise_for_status()
                 if not response.has_redirect_location:
                     break
                 url = urljoin(url, response.headers["Location"])
 
-            # Проверяем каждый адрес до следующего запроса.
             try:
                 target = urlsplit(url)
-                allowed = (target.scheme == "https" and target.netloc.lower() in hosts)
+                if (allow_other_platforms and target.netloc in {"twitter.com", "x.com"}
+                        and target.path == "/safety/unsafe_link_warning"):
+                    url = parse_qs(target.query).get("unsafe_link", [""])[0]
+                    target = urlsplit(url)
+                if target.scheme != "https" or target.port not in {None, 443}:
+                    raise ValueError()
+                destination = detect_platform(url)["id"]
+                if not allow_other_platforms and destination != origin:
+                    raise ValueError()
             except ValueError:
-                break
-            if not allowed:
-                break
-            if INSTAGRAM_SHARE_PATH.fullmatch(target.path):
+                raise ContentLinkRequired() from None
+            kind = content_link_kind(url)
+            if kind == "short":
                 continue
-            if INSTAGRAM_VIDEO_PATH.fullmatch(target.path):
+            if kind == "post":
                 return url
-            break
-    raise ValueError(INSTAGRAM_SHARE_ERROR)
+            raise ContentLinkRequired()
+    raise ShortLinkUnavailable()
+
+
+def resolve_instagram_share_url(url, source_address, proxy_url):
+    """Сохраняем сообщение об ошибке Instagram для клиентов веба."""
+    if content_link_kind(url) != "short":
+        return url
+    try:
+        return resolve_short_content_url(url, source_address, proxy_url)
+    except (ContentLinkRequired, ShortLinkUnavailable):
+        raise ValueError(INSTAGRAM_SHARE_ERROR) from None
 
 
 def get_download_track(data, current_file, current_track):
@@ -236,19 +278,21 @@ def get_download_progress(data, current_file, current_track):
     return stage, progress, current_file, current_track
 
 
-def emit_source(info):
+def emit_source(info, canonical_url=None):
     """Передаём ссылки на потоки только родительскому процессу, отдельно от ответа API."""
     from yt_dlp import YoutubeDL
 
     fields = ("id", "title", "formats", "webpage_url", "extractor", "extractor_key",
               "duration", "http_headers", "live_status", "is_live", "timestamp")
     source = YoutubeDL.sanitize_info({k: info[k] for k in fields if k in info}, remove_private_keys=True)
+    if canonical_url:
+        source["canonical_url"] = canonical_url
     # Большие плейлисты фрагментов не помещаются в канал событий.
     if source.get("formats") and len(json.dumps(source)) <= 256 * 1024:
         emit("source", data=source)
 
 
-def report_gallery(gallery, platform, payload):
+def report_gallery(gallery, platform, payload, canonical_url=None):
     assets = gallery["assets"]
     if not assets:
         if not gallery.get("text"):
@@ -260,7 +304,10 @@ def report_gallery(gallery, platform, payload):
         })
         return
     if payload.get("cache_source"):
-        emit("source", data={"gallery": gallery})
+        source = {"gallery": gallery}
+        if canonical_url:
+            source["canonical_url"] = canonical_url
+        emit("source", data=source)
     photos = [asset for asset in assets if asset["kind"] == "photo"]
     video = len(assets) == 1 and assets[0]["kind"] == "video"
     label = "Вложения"
@@ -290,8 +337,18 @@ def main():
     # У сервера нет надёжного IPv6-маршрута: все запросы платформ идут через IPv4.
     source_address = "0.0.0.0"
     proxy_url = payload.get("proxy")
-    source_url = normalize_platform_url(payload["url"], platform)
     source = payload.get("source") or {}
+    canonical_url = source.get("canonical_url")
+    if payload.get("include_sizes") and not source:
+        link_kind = content_link_kind(payload["url"])
+        if not link_kind:
+            raise ContentLinkRequired()
+        if link_kind == "short":
+            canonical_url = resolve_short_content_url(payload["url"], source_address, proxy_url)
+    if canonical_url:
+        platform = detect_platform(canonical_url)
+        platform_id = platform["id"]
+    source_url = normalize_platform_url(canonical_url or payload["url"], platform)
     thread = None
     if platform_id == "threads":
         if source:
@@ -406,7 +463,7 @@ def main():
         gallery = lookup_gallery()
         if not gallery:
             return False
-        report_gallery(gallery, platform, payload)
+        report_gallery(gallery, platform, payload, canonical_url)
         return True
 
     if (platform_id == "threads" or kind == "gallery" or
@@ -420,7 +477,7 @@ def main():
         if not all(is_gallery_asset_url(asset["url"], platform_id) for asset in assets):
             raise GalleryError("Площадка вернула недоступные вложения")
         if payload["mode"] == "info":
-            report_gallery(gallery, platform, payload)
+            report_gallery(gallery, platform, payload, canonical_url)
             return
         video = kind == "video" and len(assets) == 1 and assets[0]["kind"] == "video"
         if not video and kind != "gallery":
@@ -478,7 +535,9 @@ def main():
 
     try:
         info = lookup_video()
-    except DownloadError:
+    except DownloadError as error:
+        if platform_id == "tiktok" and is_tiktok_region_error(error):
+            raise
         if gallery_allowed and try_gallery():
             return
         raise
@@ -497,7 +556,7 @@ def main():
             raise ValueError("Нет доступных форматов для скачивания")
         # Все загрузки проходят через управляемый worker, включая цельные MP4.
         if payload.get("cache_source"):
-            emit_source(info)
+            emit_source(info, canonical_url)
         view_count = info.get("view_count")
         duration = info.get("duration")
         title = (thread or {}).get("title") or get_display_title(

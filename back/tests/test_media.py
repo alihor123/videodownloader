@@ -1,5 +1,7 @@
 import asyncio
 import ctypes
+import io
+import json
 import os
 import signal
 import tempfile
@@ -16,7 +18,8 @@ from app import app
 from config import BASE_DIR, settings
 from media.router import InfoRequest, ManagedFastResponse, ManagedFileResponse, get_info
 from media import tasks as manager
-from media.platforms import detect_platform, normalize_platform_url
+from media.platforms import CONTENT_LINK_REQUIRED, content_link_kind, detect_platform, normalize_platform_url
+from media import worker
 from media.formats import build_format_list, format_duration, format_filesize, get_display_title, get_output_ext, select_fast_format
 import process_tree
 from media.worker import (
@@ -328,6 +331,132 @@ class PlatformsTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "короткую ссылку Instagram"):
                 resolve_instagram_share_url("https://www.instagram.com/share/FVeP83iow", "0.0.0.0", None)
         self.assertEqual(requests, ["www.instagram.com"])
+
+    def test_content_link_kind_distinguishes_posts_from_profiles(self):
+        examples = {
+            "post": [
+                "https://youtu.be/uMDILUrRK-k?si=example",
+                "https://youtube.com/watch?v=uMDILUrRK-k&list=PLExample",
+                "https://m.youtube.com/watch?v=uMDILUrRK-k&si=example",
+                "https://youtube.com/#/watch?v=uMDILUrRK-k",
+                "https://www.youtube-nocookie.com/embed/uMDILUrRK-k",
+                "https://youtube.com/shorts/uMDILUrRK-k",
+                "https://rutube.ru/shorts/2f18c8153e2b589a2f895e81b400137e/",
+                "https://rutube.ru/play/embed/6722881",
+                "https://vkvideo.ru/video-42_123",
+                "https://vk.ru/user?w=wall-42_123",
+                "https://vk.com/user?z=clip-42_123%2Ffeed",
+                "https://vk.com/video_ext.php?oid=-42&id=123",
+                "https://x.com/i/web/status/123",
+                "https://twitter.com/author/status/123/photo/1",
+                "https://mobile.twitter.com/author/status/123?s=20",
+                "https://amp.twimg.com/v/0ba0c3c7-0af3-4c0a-bed5-7efd1ffa2951",
+                "https://www.tiktok.com/@author/video/123",
+                "https://www.tiktok.com/@/video/123",
+                "https://www.tiktok.com/@author/photo/123/",
+                "https://www.tiktokv.com/share/video/123/",
+                "https://m.tiktok.com/v/7716994577437068564.html",
+                "https://instagram.com/author/reel/Some_id/",
+                "https://instagram.com/p/Some_id/",
+                "https://www.instagram.com/p/Some_id/embed/captioned/",
+                "https://www.threads.net/@author/post/Some_id",
+                "https://www.threads.com/t/Some_id/embed/",
+            ],
+            "short": [
+                "https://vm.tiktok.com/ZN8qyFxMw/",
+                "https://vt.tiktok.com/SomeId/",
+                "https://tiktok.com/t/SomeId",
+                "https://m.tiktok.com/t/SomeId",
+                "https://instagram.com/share/reel/SomeId/",
+                "https://threads.com/share/SomeId",
+                "https://t.co/SomeId",
+            ],
+            None: [
+                "https://youtube.com/@author",
+                "https://youtube.com/@author?v=uMDILUrRK-k",
+                "https://youtube.com/playlist?list=PLExample",
+                "https://rutube.ru/channel/123/",
+                "https://rutube.ru/plst/123/",
+                "https://vk.ru/author",
+                "https://vkvideo.ru/@author",
+                "https://x.com/author",
+                "https://tiktok.com/@author",
+                "https://tiktok.com/music/Example-123",
+                "https://instagram.com/author/",
+                "https://instagram.com/reels/audio/",
+                "https://instagram.com/reels/audio/123/",
+                "https://threads.com/@author",
+                "https://x.com.example.org/author/status/123",
+            ],
+        }
+        for expected, urls in examples.items():
+            for url in urls:
+                with self.subTest(url=url):
+                    self.assertEqual(content_link_kind(url), expected)
+
+    def test_mobile_and_embed_links_normalize_for_extractors(self):
+        examples = {
+            "https://m.rutube.ru/video/3eac3b4561676c17df9132a9a1e62e3e/?example=1":
+                "https://rutube.ru/video/3eac3b4561676c17df9132a9a1e62e3e/?example=1",
+            "https://www.vkvideo.ru/video-42_123":
+                "https://vkvideo.ru/video-42_123",
+            "https://m.tiktok.com/v/7716994577437068564.html":
+                "https://www.tiktok.com/share/video/7716994577437068564",
+            "https://m.instagram.com/p/Some_id/embed/captioned/?igsh=example":
+                "https://www.instagram.com/p/Some_id/?igsh=example",
+        }
+        for url, expected in examples.items():
+            with self.subTest(url=url):
+                self.assertEqual(content_link_kind(url), "post")
+                self.assertEqual(normalize_platform_url(url, detect_platform(url)), expected)
+
+    def test_short_tiktok_checks_redirect_without_requesting_post_or_profile(self):
+        short = "https://vm.tiktok.com/ZN8qyFxMw/"
+        canonical = "https://www.tiktok.com/@ghetto_ponchick/video/7716994577437068564"
+        for target in (canonical, "https://www.tiktok.com/@author", "https://example.org/"):
+            requests = []
+
+            def redirect(request):
+                requests.append(str(request.url))
+                return httpx.Response(302, headers={"Location": target})
+
+            with self.subTest(target=target), patch("media.worker.httpx.HTTPTransport", return_value=httpx.MockTransport(redirect)):
+                if target == canonical:
+                    self.assertEqual(worker.resolve_short_content_url(short, "0.0.0.0", None), canonical)
+                else:
+                    with self.assertRaises(worker.ContentLinkRequired) as error:
+                        worker.resolve_short_content_url(short, "0.0.0.0", None)
+                    self.assertEqual(get_user_error(error.exception, "tiktok"), CONTENT_LINK_REQUIRED)
+            self.assertEqual(requests, [short])
+
+    def test_worker_reuses_resolved_tiktok_when_starting_download(self):
+        short = "https://vm.tiktok.com/ZN8qyFxMw/"
+        canonical = "https://www.tiktok.com/@ghetto_ponchick/video/7716994577437068564"
+        info = {"id": "7716994577437068564", "title": "Video", "formats": [{"url": "https://example.org/video.mp4"}]}
+        payload = {"url": short, "mode": "info", "kind": "video", "max_bytes": 1000,
+                   "include_sizes": True, "cache_source": True}
+        with (patch("media.worker.resolve_short_content_url", return_value=canonical) as resolve,
+              patch("media.worker.get_platform_cookie_file", return_value=None),
+              patch("media.worker.extract_info", return_value=info) as extract,
+              patch("media.worker.build_format_list", return_value=[{"kind": "video"}]),
+              patch("media.worker.select_fast_format", return_value={"url": "https://example.org/video.mp4", "ext": "mp4"}),
+              patch("media.worker.probe_fast_source", return_value=True),
+              patch("media.worker.emit") as emit):
+            with patch("media.worker.sys.stdin", io.StringIO(json.dumps(payload))):
+                worker.main()
+            source = next(call.kwargs["data"] for call in emit.call_args_list if call.args == ("source",))
+            self.assertEqual(source["canonical_url"], canonical)
+            payload.update(mode="fast", height=720, source=source)
+            with patch("media.worker.sys.stdin", io.StringIO(json.dumps(payload))):
+                worker.main()
+        resolve.assert_called_once_with(short, "0.0.0.0", None)
+        extract.assert_called_once()
+        self.assertEqual(extract.call_args.args[0], canonical)
+
+    def test_tiktok_region_error_has_a_clear_message(self):
+        error = ValueError("ERROR: [TikTok] 7716994577437068564: Video not available, status code 10231")
+        self.assertEqual(get_user_error(error, "tiktok"), "TikTok ограничил доступ к этому видео в регионе сервера.")
+        self.assertFalse(is_proxy_or_ip_error(error))
 
     def test_age_restriction_has_a_clear_message(self):
         """Проверяет понятное сообщение о возрастном ограничении видео."""

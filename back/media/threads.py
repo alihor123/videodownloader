@@ -6,10 +6,10 @@ from urllib.parse import parse_qs, urljoin, urlsplit
 import httpx
 
 from media.formats import clean_post_title
+from media.platforms import THREADS_POST_PATH
 
 
 HOSTS = {"threads.com", "www.threads.com", "threads.net", "www.threads.net"}
-POST_PATH = re.compile(r"/(?:@[\w.]+/post|t|share)/[\w-]+(?:/embed)?/?")
 
 
 class ThreadsEmbed(HTMLParser):
@@ -96,7 +96,7 @@ def instagram_attachment(href):
 def extract_threads_post(url, proxy):
     """Используем тот же /embed/, который встраивается на внешние сайты."""
     path = urlsplit(url).path
-    if not POST_PATH.fullmatch(path):
+    if not THREADS_POST_PATH.fullmatch(path.rstrip("/")):
         return None
     path = path.rstrip("/").removesuffix("/embed")
     url = "https://www.threads.com" + path + ("/" if path.startswith("/share/") else "/embed/")
@@ -107,7 +107,7 @@ def extract_threads_post(url, proxy):
                 if response.has_redirect_location:
                     next_url = urlsplit(urljoin(url, response.headers["Location"]))
                     if (next_url.scheme != "https" or next_url.netloc.lower() not in HOSTS
-                            or not POST_PATH.fullmatch(next_url.path)):
+                            or not THREADS_POST_PATH.fullmatch(next_url.path.rstrip("/"))):
                         return None
                     path = next_url.path.rstrip("/").removesuffix("/embed")
                     url = next_url._replace(path=path + "/embed/", query="", fragment="").geturl()

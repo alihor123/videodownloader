@@ -11,7 +11,7 @@ import httpx
 from aiogram import Bot, Dispatcher
 from aiogram.exceptions import TelegramForbiddenError
 from aiogram.filters import CommandObject
-from aiogram.types import BotFullInfo, Chat, Message, Update, User
+from aiogram.types import BotFullInfo, Chat, InputMediaPhoto, Message, Update, User
 
 from app import app
 from bot import ui
@@ -20,6 +20,7 @@ from bot.media_client import MediaClient, MediaError
 from bot.storage import Storage
 from config import settings
 from media import tasks
+from media.platforms import CONTENT_LINK_REQUIRED
 
 
 class TelegramTests(unittest.IsolatedAsyncioTestCase):
@@ -360,8 +361,9 @@ class TelegramTests(unittest.IsolatedAsyncioTestCase):
                 now = datetime.now(timezone.utc)
                 user = User(id=42, is_bot=False, first_name="Test")
                 name = "dl" if chat_type == "private" else "/dl@trueloaderbot"
+                target = Message(message_id=6, date=now, chat=chat) if chat_type == "supergroup" else None
                 command = Message(message_id=7, date=now, chat=chat, from_user=user,
-                                  text=f"{name} https://youtu.be/uMDILUrRK-k")
+                                  text=f"{name} https://youtu.be/uMDILUrRK-k", reply_to_message=target)
                 status = Message(message_id=8, date=now, chat=chat)
                 info = {"platform": "youtube", "formats": [
                     {"kind": "video", "label": "360p", "short_side": 360, "fast": True, "size_bytes": 512},
@@ -392,9 +394,61 @@ class TelegramTests(unittest.IsolatedAsyncioTestCase):
                         await job.task
                         self.assertEqual(calls, ["card", ("delete", 7), "download"])
                         answer.assert_awaited_once()
+                        reply_parameters = answer.await_args.kwargs.get("reply_parameters")
+                        if target:
+                            self.assertEqual(reply_parameters.message_id, target.message_id)
+                            self.assertTrue(reply_parameters.allow_sending_without_reply)
+                        else:
+                            self.assertIsNone(reply_parameters)
                         reply.assert_not_awaited()
                         self.assertIsNone(job.status)
                         cancel.assert_not_awaited()
+
+    async def test_group_profile_is_ignored_and_dl_asks_for_a_post(self):
+        db = AsyncMock()
+        dialogs = Dialogs(settings, db)
+        url = "https://x.com/author"
+        message = AsyncMock(chat=Chat(id=-200, type="supergroup"), text=url,
+                            from_user=User(id=42, is_bot=False, first_name="Test"), sender_chat=None)
+        with patch.object(dialogs, "search", new_callable=AsyncMock) as search:
+            await dialogs.group_link(message)
+            db.auto_download_enabled.assert_not_awaited()
+            message.answer.assert_not_awaited()
+            await dialogs.handle_download_command(message, "dl", url)
+            message.answer.assert_awaited_once_with(CONTENT_LINK_REQUIRED)
+            search.assert_not_awaited()
+            message.delete.assert_not_awaited()
+
+    async def test_group_short_link_to_profile_removes_only_the_status(self):
+        db = AsyncMock()
+        db.auto_download_enabled.return_value = True
+        dialogs = Dialogs(settings, db)
+        url = "https://vm.tiktok.com/Example/"
+        message = AsyncMock(chat=Chat(id=-200, type="supergroup"), text=url,
+                            from_user=User(id=42, is_bot=False, first_name="Test"), sender_chat=None)
+        with (patch.object(MediaClient, "info", side_effect=MediaError(CONTENT_LINK_REQUIRED)),
+              patch.object(MediaClient, "cancel", new_callable=AsyncMock)):
+            await dialogs.group_link(message)
+            job = dialogs.jobs[(-200, 42)]
+            await job.task
+        message.answer.assert_awaited_once()
+        message.answer.return_value.delete.assert_awaited_once()
+        message.delete.assert_not_awaited()
+        self.assertIsNone(job.status)
+
+    async def test_album_replies_to_original_message_after_source_deletion(self):
+        bot = Bot("100:fake")
+        chat = Chat(id=-200, type="supergroup")
+        now = datetime.now(timezone.utc)
+        target = Message(message_id=6, date=now, chat=chat)
+        command = Message(message_id=7, date=now, chat=chat, reply_to_message=target).as_(bot)
+        job = Job(command, "https://instagram.com/p/Example")
+        async with bot:
+            with patch.object(Bot, "__call__", new=AsyncMock(return_value=[])) as send:
+                await job.send_albums([InputMediaPhoto(media="photo1"), InputMediaPhoto(media="photo2")])
+        request = send.await_args.args[0]
+        self.assertEqual(request.reply_parameters.message_id, target.message_id)
+        self.assertTrue(request.reply_parameters.allow_sending_without_reply)
 
     async def test_dl_request_stays_if_video_lookup_fails(self):
         dialogs = Dialogs(settings, AsyncMock())
