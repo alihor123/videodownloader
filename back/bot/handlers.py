@@ -39,7 +39,7 @@ GROUP_LINK = re.compile(r"\s*https?://\S+\s*\Z", re.IGNORECASE)
 GROUP_CHAT_TYPES = {ChatType.GROUP, ChatType.SUPERGROUP}
 GROUP_ACTION = re.compile(r"groups:([0-9]{1,6})(?::(-[0-9]{1,16}))?")
 SETTINGS_ACTION = re.compile(r"settings:(-[0-9]{1,16}):(auto_download|delete_source|show_sender|signature):([01])")
-BAN_ARGUMENT = re.compile(r"(-?[1-9][0-9]{0,15})(?:\s+(off))?", re.IGNORECASE)
+BAN_TARGET = re.compile(r"-?[1-9][0-9]{0,15}|@[a-z0-9_]{1,32}", re.IGNORECASE | re.ASCII)
 
 
 async def download_block(db, user_id, chat_id):
@@ -417,7 +417,7 @@ class Dialogs:
             added = await self.db.add_admin(int(argument))
             result = "✅ Права выданы." if added else ui.error("Пользователь уже админ или ещё не запускал бота.")
             return await message.answer(result)
-        if command in {"/settings", "/ban"}:
+        if command in {"/settings", "/ban", "/unban"}:
             return
         await self.download_link(message, text)
 
@@ -453,15 +453,28 @@ class Dialogs:
         user = message.from_user
         if not user or message.sender_chat or not await self.db.is_admin(user.id):
             return
-        match = BAN_ARGUMENT.fullmatch((command.args or "").strip())
-        if not match:
+        enabled = command.command.lower() == "ban"
+        address = (command.args or "").strip()
+        reply = message.reply_to_message
+        if BAN_TARGET.fullmatch(address):
+            if address.startswith("@"):
+                matches = await self.db.find_user_ids_by_username(address[1:])
+                if not matches:
+                    return await message.answer(ui.error("Пользователь с таким ником не найден в базе бота."))
+                if len(matches) > 1:
+                    return await message.answer(ui.error("Ник совпадает у нескольких пользователей. Укажи ID или ответь на сообщение."))
+                target = matches[0]
+            else:
+                target = int(address)
+        elif (not address and message.chat.type in GROUP_CHAT_TYPES and reply
+              and reply.from_user and not reply.from_user.is_bot and not reply.sender_chat and not reply.forum_topic_created):
+            target = reply.from_user.id
+        else:
+            name = "/ban" if enabled else "/unban"
             return await message.answer(
-                "Укажи Telegram ID пользователя или группы.\n"
-                "<code>/ban ID</code> блокирует скачивание.\n"
-                "<code>/ban ID off</code> снимает блокировку."
+                f"<code>{name} ID</code> или <code>{name} @username</code>\n"
+                f"В группе можно отправить <code>{name}</code> ответом на сообщение пользователя."
             )
-        target = int(match[1])
-        enabled = match[2] is None
         await self.db.set_ban(target, enabled)
         if enabled:
             # У пользователя могут быть задачи из нескольких чатов.
@@ -690,7 +703,7 @@ class Dialogs:
 
 def register_handlers(dp: Dispatcher, dialogs: Dialogs):
     chat_filter = F.chat.type.in_(GROUP_CHAT_TYPES | {ChatType.PRIVATE})
-    dp.message.register(dialogs.ban_command, chat_filter, Command("ban", ignore_case=True))
+    dp.message.register(dialogs.ban_command, chat_filter, Command("ban", "unban", ignore_case=True))
     dp.message.register(dialogs.command_download, chat_filter, Command("dl", "all", ignore_case=True))
     dp.message.register(dialogs.bare_download, chat_filter, F.text.regexp(BARE_DOWNLOAD).as_("bare"))
     group_filter = F.chat.type.in_(GROUP_CHAT_TYPES)

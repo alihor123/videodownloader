@@ -11,7 +11,7 @@ import httpx
 from aiogram import Bot, Dispatcher
 from aiogram.exceptions import TelegramForbiddenError
 from aiogram.filters import CommandObject
-from aiogram.types import BotFullInfo, Chat, InputMediaPhoto, Message, Update, User
+from aiogram.types import BotFullInfo, Chat, ForumTopicCreated, InputMediaPhoto, Message, Update, User
 
 from app import app
 from bot import ui
@@ -51,16 +51,78 @@ class TelegramTests(unittest.IsolatedAsyncioTestCase):
                 query = AsyncMock(data="pick:old:0", message=request, from_user=user)
                 await dialogs.callback(query)
                 query.answer.assert_awaited_once_with(ui.USER_BLOCKED, show_alert=True)
-                await dialogs.ban_command(operator, CommandObject(prefix="/", command="ban", args="42 off"))
+                await dialogs.ban_command(operator, CommandObject(prefix="/", command="unban", args="42"))
                 await dialogs.ban_command(operator, CommandObject(prefix="/", command="ban", args="-200"))
                 request.answer.reset_mock()
                 await dialogs.download_link(request, url)
                 request.answer.assert_awaited_once_with(ui.error(ui.GROUP_BLOCKED))
                 search.assert_not_awaited()
-                await dialogs.ban_command(operator, CommandObject(prefix="/", command="ban", args="-200 off"))
+                await dialogs.ban_command(operator, CommandObject(prefix="/", command="unban", args="-200"))
                 await dialogs.download_link(request, url)
                 search.assert_awaited_once_with(request, url, False, False)
             await db.close()
+
+    async def test_ban_by_username_uses_id_and_refuses_ambiguous_names(self):
+        with tempfile.TemporaryDirectory() as folder:
+            db = Storage(Path(folder) / "bot.db", owner_id=100)
+            await db.open()
+            try:
+                dialogs = Dialogs(settings, db)
+                user = User(id=42, is_bot=False, first_name="Alice", username="Some_Name")
+                operator = AsyncMock(from_user=user, sender_chat=None)
+                await db.touch(user)
+                await dialogs.ban_command(operator, CommandObject(prefix="/", command="ban", args="@SOME_NAME"))
+                operator.answer.assert_not_awaited()
+                self.assertIsNone(await db.banned_target(42, -200))
+
+                operator.from_user = User(id=100, is_bot=False, first_name="Owner")
+                await dialogs.ban_command(operator, CommandObject(prefix="/", command="ban", args="@SOME_NAME"))
+                self.assertEqual(await db.banned_target(42, -200), 42)
+
+                await db.touch(user.model_copy(update={"username": "New_Name"}))
+                self.assertEqual(await db.banned_target(42, -200), 42)
+                await dialogs.ban_command(operator, CommandObject(prefix="/", command="UNBAN", args="@new_name"))
+                self.assertIsNone(await db.banned_target(42, -200))
+
+                await db.touch(user.model_copy(update={"id": 43, "username": "NEW_NAME"}))
+                await dialogs.ban_command(operator, CommandObject(prefix="/", command="ban", args="@new_name"))
+                self.assertIn("нескольких пользователей", operator.answer.await_args.args[0])
+                self.assertIsNone(await db.banned_target(42, -200))
+                self.assertIsNone(await db.banned_target(43, -200))
+
+                await dialogs.ban_command(operator, CommandObject(prefix="/", command="ban", args="@missing"))
+                self.assertIn("не найден в базе", operator.answer.await_args.args[0])
+            finally:
+                await db.close()
+
+    async def test_ban_by_group_reply_ignores_topic_creation_messages(self):
+        db = AsyncMock()
+        db.is_admin.return_value = True
+        dialogs = Dialogs(settings, db)
+        dp = Dispatcher()
+        register_handlers(dp, dialogs)
+        now = datetime.now(timezone.utc)
+        group = Chat(id=-200, type="supergroup")
+        author = User(id=42, is_bot=False, first_name="Alice")
+        target = Message(message_id=7, date=now, chat=group, from_user=author)
+        operator = Message(message_id=8, date=now, chat=group, text="/ban", reply_to_message=target,
+                           from_user=User(id=100, is_bot=False, first_name="Owner"))
+        topic = ForumTopicCreated(name="Topic", icon_color=0)
+        topic_message = target.model_copy(update={"forum_topic_created": topic})
+        async with Bot("100:fake") as bot:
+            with patch.object(Message, "answer", new_callable=AsyncMock):
+                await dp.feed_update(bot, Update(update_id=1, message=operator))
+                db.set_ban.assert_awaited_once_with(author.id, True)
+
+                db.set_ban.reset_mock()
+                unban = operator.model_copy(update={"text": "/unban"})
+                await dp.feed_update(bot, Update(update_id=2, message=unban))
+                db.set_ban.assert_awaited_once_with(author.id, False)
+
+                db.set_ban.reset_mock()
+                on_topic = operator.model_copy(update={"reply_to_message": topic_message})
+                await dp.feed_update(bot, Update(update_id=3, message=on_topic))
+                db.set_ban.assert_not_awaited()
 
     async def test_private_task_access_and_cancel(self):
         headers = {"Authorization": "Bearer test", "X-Telegram-User-Id": "123"}
@@ -511,7 +573,7 @@ class TelegramTests(unittest.IsolatedAsyncioTestCase):
         message = AsyncMock()
         message.from_user.id = 42
         db.is_admin.return_value = False
-        for text in ("/users", "/stats", "/groups", "/add_admin 123", "/settings", "/ban", "/STATS\t123"):
+        for text in ("/users", "/stats", "/groups", "/add_admin 123", "/settings", "/ban", "/unban", "/STATS\t123"):
             message.text = text
             await dialogs.message(message)
         message.answer.assert_not_awaited()

@@ -168,6 +168,15 @@ class Storage:
             await session.execute(statement)
             await session.commit()
 
+    async def find_user_ids_by_username(self, username: str) -> list[int]:
+        async with self._session() as session:
+            matches = await session.scalars(
+                select(BotUser.id)
+                .where(func.lower(BotUser.username) == username.lower(), BotUser.is_bot.is_(False))
+                .limit(2)
+            )
+            return list(matches)
+
     async def touch(self, user: User) -> None:
         now = datetime.now(timezone.utc)
         async with self._session() as session:
