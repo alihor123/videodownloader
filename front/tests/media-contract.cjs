@@ -24,7 +24,7 @@ assert.match(index, /<title>Скачать видео с YouTube, VK, TikTok и 
 assert.match(index, /mc\.yandex\.ru\/metrika\/tag\.js\?id=112869757/)
 assert.match(index, /ym\(112869757, 'init'/)
 assert.match(index, /mc\.yandex\.ru\/watch\/112869757/)
-assert.match(index, /type="image\/png" href="\/trueloader\.png"/)
+assert.match(index, /type="image\/png" href="\/favicon\.png"/)
 assert.match(index, /og:image" content="https:\/\/videoloader\.a4dev\.ru\/trueloader\.png"/)
 assert.match(index, /<link rel="canonical" href="https:\/\/videoloader\.a4dev\.ru\//)
 assert.match(index, /<meta name="robots" content="index,follow/)
