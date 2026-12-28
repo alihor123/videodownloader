@@ -17,7 +17,7 @@ export default function Header() {
   return (
     <View style={styles.header}>
       <View style={styles.brandRow}>
-        <Text style={styles.brand}>a4</Text>
+        <Text style={styles.brand}>true</Text>
         <Text style={[styles.brand, styles.accent]}>loader</Text>
         <Text style={styles.beta}>BETA</Text>
       </View>

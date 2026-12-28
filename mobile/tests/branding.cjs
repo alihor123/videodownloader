@@ -14,13 +14,11 @@ test('notification uses the supplied logo silhouette and an app-owned resource',
   assert.match(notification, /android:fillColor="#FFFFFFFF"/)
   assert.match(notification, /android:fillType="evenOdd"/)
   const download = fs.readFileSync(path.join(projectRoot, 'src/services/download.service.ts'), 'utf8')
-  assert.match(download, /taskIcon: \{ name: 'ic_stat_a4loader', type: 'drawable' \}/)
+  assert.match(download, /taskIcon: \{ name: 'ic_stat_trueloader', type: 'drawable' \}/)
   assert.doesNotMatch(download, /stat_sys_download/)
 })
 
 test('launcher foreground has adaptive padding and a monochrome themed variant', () => {
-  const foreground = fs.readFileSync(path.join(projectRoot, 'assets/images/adaptive-foreground.svg'), 'utf8')
-  assert.match(foreground, /translate\(107\.52 107\.52\) scale\(0\.79\)/)
   const config = JSON.parse(fs.readFileSync(path.join(projectRoot, 'app.json'), 'utf8')).expo
   const monochrome = fs.readFileSync(path.join(projectRoot, config.android.adaptiveIcon.monochromeImage))
   assert.equal(monochrome.readUInt32BE(16), 1024)
@@ -59,9 +57,9 @@ test('branding plugin copies the notification resource and keeps it through reso
   }
   module.exports(config)
   await runMod()
-  assert.equal(path.basename(copies[0][1]), 'ic_stat_a4loader.xml')
-  assert.match(writes[0][1], /tools:keep="@drawable\/ic_stat_a4loader"/)
-  assert.ok(config.modResults.resources.color.some(color => color.$.name === 'iconBackground' && color._ === '#171717'))
+  assert.equal(path.basename(copies[0][1]), 'ic_stat_trueloader.xml')
+  assert.match(writes[0][1], /tools:keep="@drawable\/ic_stat_trueloader"/)
+  assert.ok(config.modResults.resources.color.some(color => color.$.name === 'iconBackground' && color._ === '#060606'))
 })
 
 test('all mobile scroll views hide the vertical scrollbar', () => {

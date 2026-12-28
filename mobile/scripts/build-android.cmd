@@ -14,7 +14,7 @@ call android\gradlew.bat -p android :app:assembleRelease -PreactNativeArchitectu
 if errorlevel 1 exit /b 1
 
 if not exist build mkdir build
-copy /Y android\app\build\outputs\apk\release\app-release.apk build\a4loader.apk >nul
+copy /Y android\app\build\outputs\apk\release\app-release.apk build\trueloader.apk >nul
 if errorlevel 1 exit /b 1
 
-echo APK: build\a4loader.apk
+echo APK: build\trueloader.apk

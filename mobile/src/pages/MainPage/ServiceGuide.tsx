@@ -75,7 +75,7 @@ export default function ServiceGuide() {
     <View style={styles.guide}>
       <View style={styles.intro}>
         <Text style={styles.title}>Скачать видео по ссылке</Text>
-        <Text style={styles.body}>a4loader помогает скачать публичные видео с YouTube, Rutube, VK Видео, TikTok, Instagram и X / Twitter. Вставьте ссылку, выберите качество — подготовим файл для загрузки.</Text>
+        <Text style={styles.body}>trueloader помогает скачать публичные видео с YouTube, Rutube, VK Видео, TikTok, Instagram и X / Twitter. Вставьте ссылку, выберите качество — подготовим файл для загрузки.</Text>
       </View>
       <Text style={styles.sectionTitle}>Как скачать видео</Text>
       <View style={styles.steps}>

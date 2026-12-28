@@ -58,15 +58,15 @@ function withBackgroundTaskRemoved(config) {
       )
       moduleSource = moduleSource.replace(
         'public class BackgroundActionsModule extends ReactContextBaseJavaModule {',
-        'public class BackgroundActionsModule extends ReactContextBaseJavaModule {\n  private static WeakReference<ReactContext> a4Context;\n  public static void emitA4TaskRemoved() {\n    ReactContext context = a4Context == null ? null : a4Context.get();\n    if (context != null && context.hasActiveCatalystInstance()) {\n      context.getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter.class).emit("a4loaderTaskRemoved", Arguments.createMap());\n    }\n  } // A4_TASK_REMOVED_PATCH'
+        'public class BackgroundActionsModule extends ReactContextBaseJavaModule {\n  private static WeakReference<ReactContext> a4Context;\n  public static void emitA4TaskRemoved() {\n    ReactContext context = a4Context == null ? null : a4Context.get();\n    if (context != null && context.hasActiveCatalystInstance()) {\n      context.getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter.class).emit("trueloaderTaskRemoved", Arguments.createMap());\n    }\n  } // A4_TASK_REMOVED_PATCH'
       )
       moduleSource = moduleSource.replace('this.reactContext = reactContext;', 'this.reactContext = reactContext;\n  a4Context = new WeakReference<>(reactContext);')
     }
 
     moduleSource = moduleSource.replace('hasActiveCatalystInstance()', 'hasActiveReactInstance()')
     moduleSource = moduleSource.replace(
-      'context.getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter.class).emit("a4loaderTaskRemoved", Arguments.createMap());',
-      'context.emitDeviceEvent("a4loaderTaskRemoved", null);'
+      'context.getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter.class).emit("trueloaderTaskRemoved", Arguments.createMap());',
+      'context.emitDeviceEvent("trueloaderTaskRemoved", null);'
     )
 
     if (!taskSource.includes('A4_TASK_REMOVED_PATCH')) {
@@ -152,7 +152,7 @@ ${anchor}`)
       throw new Error('Could not patch react-native-background-actions 4.1.0 task-removed hook')
     }
 
-    if (!moduleSource.includes('hasActiveReactInstance()') || !moduleSource.includes('context.emitDeviceEvent("a4loaderTaskRemoved", null);') || !taskSource.includes('onTaskRemoved(Intent rootIntent)')) {
+    if (!moduleSource.includes('hasActiveReactInstance()') || !moduleSource.includes('context.emitDeviceEvent("trueloaderTaskRemoved", null);') || !taskSource.includes('onTaskRemoved(Intent rootIntent)')) {
       throw new Error('react-native-background-actions 4.1.0 task-removed patch did not match its native source')
     }
 

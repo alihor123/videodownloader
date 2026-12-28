@@ -34,7 +34,7 @@ export class Api {
 
   static get userAgent(): string {
     const model = Device.modelName?.trim() || 'unknown'
-    return `a4loader/1.0 (android; ${model})`
+    return `trueloader/1.0 (android; ${model})`
   }
 
   static getErrorMessage(status: number, errors: Record<number, string> = {}, replaceErrors = false): string {

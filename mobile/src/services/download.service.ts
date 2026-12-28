@@ -7,7 +7,7 @@ import type { MediaFormat, MediaInfo, MediaTask } from './media.types'
 
 const MAX_POLL_NETWORK_ERRORS = 5
 const FINISHED_STATUSES = new Set<MediaTask['status']>(['completed', 'failed', 'cancelled'])
-const TASK_REMOVED_EVENT = 'a4loaderTaskRemoved'
+const TASK_REMOVED_EVENT = 'trueloaderTaskRemoved'
 const TASK_ERROR_MESSAGES = {
   500: 'Не удалось подготовить скачивание. Попробуйте ещё раз.',
   503: 'Сервис занят. Попробуйте через минуту.'
@@ -128,7 +128,7 @@ function getFileName(disposition: string | undefined, task: MediaTask, format: M
   } catch {
     decodedName = undefined
   }
-  const safeName = decodedName || `a4loader-${task.task_id}.${format.ext}`
+  const safeName = decodedName || `trueloader-${task.task_id}.${format.ext}`
   return safeName.replace(/[\\/:*?"<>|]/g, '_')
 }
 
@@ -227,7 +227,7 @@ async function downloadAndSave(downloadUrl: string, format: MediaFormat, current
         state.task ?? { task_id: current.id } as MediaTask,
         format
       ),
-      parentFolder: 'a4loader',
+      parentFolder: 'trueloader',
       mimeType: getMimeType(format)
     }, 'Download', response.path())
     if (current.cancelled) throw makeAbortError()
@@ -287,12 +287,12 @@ export async function startDownload(url: string, format: MediaFormat): Promise<v
         // Ошибка остаётся в module state и не превращается в unhandled rejection службы.
         await performDownload(url, format, current)
       }, {
-        taskName: 'a4loaderDownload',
-        taskTitle: 'a4loader',
+        taskName: 'trueloaderDownload',
+        taskTitle: 'trueloader',
         taskDesc: 'Подготавливаем скачивание',
-        taskIcon: { name: 'ic_stat_a4loader', type: 'drawable' },
+        taskIcon: { name: 'ic_stat_trueloader', type: 'drawable' },
         color: '#f02038',
-        linkingURI: 'a4loader://',
+        linkingURI: 'trueloader://',
         foregroundServiceType: ['dataSync'],
         progressBar: { max: 100, value: 0, indeterminate: true },
         parameters: { delay: 1_000 }

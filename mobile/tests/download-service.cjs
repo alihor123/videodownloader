@@ -59,7 +59,7 @@ function createHarness(options = {}) {
     ApiAbortError,
     Api: {
       absoluteUrl: 'https://videoloader.a4dev.ru/api',
-      userAgent: 'a4loader/1.0 (android; test-device)',
+      userAgent: 'trueloader/1.0 (android; test-device)',
       getErrorMessage: (status, errors = {}) => errors[status] ?? `HTTP ${status}`
     }
   }
@@ -114,7 +114,7 @@ function createHarness(options = {}) {
     MediaCollection: {
       copyToMediaStore: async () => {
         calls.copy += 1
-        return options.savedUri ?? 'content://downloads/a4loader/test.mp4'
+        return options.savedUri ?? 'content://downloads/trueloader/test.mp4'
       }
     },
     android: { actionViewIntent: async () => true },
@@ -463,7 +463,7 @@ test('the task-removed native event cancels the backend operation', async () => 
 
   await harness.service.startDownload('https://video.example/watch/1', format)
   await waitFor(() => harness.calls.create === 1)
-  harness.subscriptions.get('a4loaderTaskRemoved')()
+  harness.subscriptions.get('trueloaderTaskRemoved')()
   await finishBackground(harness)
 
   assert.equal(harness.calls.delete, 1)

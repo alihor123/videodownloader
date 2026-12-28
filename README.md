@@ -1,4 +1,4 @@
-# a4loader
+# trueloader
 
 Сервис для скачивания публичных видео и аудио по ссылке. Веб-интерфейс показывает доступные форматы, ход загрузки и результат. Сервер обрабатывает скачивание через yt-dlp и FFmpeg.
 
@@ -183,7 +183,7 @@ Provider слушает только `127.0.0.1:4416`. Не открывайте
 
 ```ini
 [Unit]
-Description=a4loader backend
+Description=trueloader backend
 Wants=bgutil-pot-provider.service
 After=network.target bgutil-pot-provider.service
 
