@@ -38,7 +38,8 @@ BARE_DOWNLOAD = re.compile(r"\s*(dl|all)\s+((?:all\s+)?https?://\S+)\s*\Z", re.I
 GROUP_LINK = re.compile(r"\s*https?://\S+\s*\Z", re.IGNORECASE)
 GROUP_CHAT_TYPES = {ChatType.GROUP, ChatType.SUPERGROUP}
 GROUP_ACTION = re.compile(r"groups:([0-9]{1,6})(?::(-[0-9]{1,16}))?")
-SETTINGS_ACTION = re.compile(r"settings:(-[0-9]{1,16}):(auto_download|delete_source|show_sender|signature):([01])")
+SETTINGS_ACTION = re.compile(r"settings:(-[0-9]{1,16}):(auto_download|delete_source|show_sender|show_title|show_source|signature):([01])")
+CAPTION_ACTION = re.compile(r"caption:([0-9]{1,16}):(show_title|show_source):([01])")
 BAN_TARGET = re.compile(r"-?[1-9][0-9]{0,15}|@[a-z0-9_]{1,32}", re.IGNORECASE | re.ASCII)
 
 
@@ -202,12 +203,14 @@ class Job:
         sender = None
         show_signature = True
         chat = self.message.chat
+        preferences = await db.get_chat_settings(chat.id)
         if chat.type in GROUP_CHAT_TYPES:
-            if (await db.get_chat_settings(chat.id)).show_sender:
+            if preferences.show_sender:
                 sender = self.message.from_user
             show_signature = not await db.group_hides_caption(chat.id)
         return ui.media_caption(
-            title, sender, source_url=self.url, platform=self.info.get("platform"), show_signature=show_signature,
+            title, sender, source_url=self.url, platform=self.info.get("platform"),
+            show_signature=show_signature, show_title=preferences.show_title, show_source=preferences.show_source,
         )
 
     async def delete_source(self, db):
@@ -226,7 +229,8 @@ class Job:
             chunk = text.encode("utf-16-le")[:6000].decode("utf-16-le", errors="ignore")
             chunks.append(escape(chunk))
             text = text[len(chunk):]
-        chunks[-1] += "\n\n" + footer
+        if footer:
+            chunks[-1] += "\n\n" + footer
         self.sending = True
         preview = LinkPreviewOptions(is_disabled=True)
         for index, chunk in enumerate(chunks):
@@ -527,6 +531,13 @@ class Dialogs:
         member = await bot.get_chat_member(chat_id, user.id)
         return member.status in {ChatMemberStatus.ADMINISTRATOR, ChatMemberStatus.CREATOR}
 
+    async def show_personal_settings(self, respond, chat_id: int):
+        chat = await self.db.get_chat_settings(chat_id)
+        await respond(
+            "⚙️ <b>Настройки подписи</b>\n\n" + ui.caption_preview(chat),
+            reply_markup=ui.chat_settings_choices(chat), link_preview_options=LinkPreviewOptions(is_disabled=True),
+        )
+
     async def show_chat_settings(self, respond, bot: Bot, chat_id: int, *, title: str, show_signature=None):
         chat = await self.db.get_chat_settings(chat_id)
         text = f"⚙️ <b>Настройки группы</b>\n{escape(title[:100])}"
@@ -540,10 +551,20 @@ class Dialogs:
                 )
                 if not can_delete:
                     text += "\n\nДля автоудаления дай боту право «Удаление сообщений»."
-        await respond(text, reply_markup=ui.chat_settings_choices(chat, show_signature))
+        signature = show_signature if show_signature is not None else not await self.db.group_hides_caption(chat_id)
+        await respond(
+            text + "\n\n" + ui.caption_preview(chat, show_signature=signature),
+            reply_markup=ui.chat_settings_choices(chat, show_signature),
+            link_preview_options=LinkPreviewOptions(is_disabled=True),
+        )
 
     async def settings_command(self, message: Message, bot: Bot):
         chat = message.chat
+        if chat.type == ChatType.PRIVATE:
+            if message.from_user and message.from_user.id == chat.id:
+                await self.db.touch(message.from_user)
+                await self.show_personal_settings(message.answer, chat.id)
+            return
         try:
             if message.sender_chat:
                 allowed = message.sender_chat.id == chat.id
@@ -560,11 +581,22 @@ class Dialogs:
         chat = query.message.chat
         with suppress(TelegramAPIError):
             if chat.type == ChatType.PRIVATE:
-                allowed = await self.db.is_admin(query.from_user.id)
+                allowed = (chat.id == query.from_user.id if query.data == "close_caption"
+                           else await self.db.is_admin(query.from_user.id))
             else:
                 allowed = await self.can_manage_chat(bot, chat.id, query.from_user)
             if allowed:
                 await remove(query.message)
+
+    async def personal_settings_callback(self, query: CallbackQuery):
+        action = CAPTION_ACTION.fullmatch(query.data or "")
+        chat_id = query.message.chat.id
+        if not action or chat_id != query.from_user.id or chat_id != int(action[1]):
+            return await query.answer()
+        await self.db.set_chat_setting(chat_id, action[2], action[3] == "1")
+        await query.answer()
+        with suppress(TelegramBadRequest):
+            await self.show_personal_settings(query.message.edit_text, chat_id)
 
     async def settings_callback(self, query: CallbackQuery, bot: Bot):
         chat = query.message.chat
@@ -708,7 +740,7 @@ def register_handlers(dp: Dispatcher, dialogs: Dialogs):
     dp.message.register(dialogs.bare_download, chat_filter, F.text.regexp(BARE_DOWNLOAD).as_("bare"))
     group_filter = F.chat.type.in_(GROUP_CHAT_TYPES)
     dp.message.register(
-        dialogs.settings_command, group_filter, Command("settings", ignore_case=True),
+        dialogs.settings_command, chat_filter, Command("settings", ignore_case=True),
     )
     dp.message.register(dialogs.group_link, group_filter, F.text.regexp(GROUP_LINK))
     dp.message.register(dialogs.message, F.chat.type == ChatType.PRIVATE)
@@ -720,8 +752,14 @@ def register_handlers(dp: Dispatcher, dialogs: Dialogs):
         F.data.startswith("settings:"),
     )
     dp.callback_query.register(
+        dialogs.personal_settings_callback, F.message.chat.type == ChatType.PRIVATE, F.data.startswith("caption:"),
+    )
+    dp.callback_query.register(
         dialogs.close_settings, F.message.chat.type.in_(GROUP_CHAT_TYPES | {ChatType.PRIVATE}),
         F.data == "close_settings",
+    )
+    dp.callback_query.register(
+        dialogs.close_settings, F.message.chat.type == ChatType.PRIVATE, F.data == "close_caption",
     )
     dp.callback_query.register(
         dialogs.callback, F.message.chat.type.in_(GROUP_CHAT_TYPES | {ChatType.PRIVATE}), F.data,
@@ -745,6 +783,7 @@ async def run(settings):
             await bot.set_my_commands([
                 BotCommand(command="start", description="Главное меню"),
                 BotCommand(command="help", description="Как скачать видео"),
+                BotCommand(command="settings", description="Настройки подписи"),
             ])
             await bot.set_my_commands(
                 [

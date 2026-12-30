@@ -51,6 +51,8 @@ class ChatSettings(Base):
     auto_download: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     delete_source: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default="1")
     show_sender: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default="1")
+    show_title: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default="1")
+    show_source: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default="1")
 
 
 class BotGroup(Base):
@@ -94,7 +96,7 @@ def create_bot_schema(connection: Connection) -> None:
         # У старых скачиваний нет привязки к группе.
         connection.exec_driver_sql("ALTER TABLE download_requests ADD COLUMN group_id INTEGER REFERENCES bot_groups(chat_id)")
     settings_columns = {column["name"] for column in inspect(connection).get_columns("chat_settings")}
-    for name in ("delete_source", "show_sender"):
+    for name in ("delete_source", "show_sender", "show_title", "show_source"):
         if name not in settings_columns:
             connection.exec_driver_sql(f"ALTER TABLE chat_settings ADD COLUMN {name} BOOLEAN NOT NULL DEFAULT 1")
 
@@ -240,11 +242,14 @@ class Storage:
     async def get_chat_settings(self, chat_id: int) -> ChatSettings:
         async with self._session() as session:
             row = await session.get(ChatSettings, chat_id)
-            return row or ChatSettings(chat_id=chat_id, auto_download=False, delete_source=True, show_sender=True)
+            return row or ChatSettings(
+                chat_id=chat_id, auto_download=False, delete_source=True,
+                show_sender=True, show_title=True, show_source=True,
+            )
 
     async def set_chat_setting(self, chat_id: int, setting: str, enabled: bool) -> None:
-        if setting not in {"auto_download", "delete_source", "show_sender"}:
-            raise ValueError("Invalid group setting")
+        if setting not in {"auto_download", "delete_source", "show_sender", "show_title", "show_source"}:
+            raise ValueError("Invalid chat setting")
         async with self._session() as session:
             statement = insert(ChatSettings).values(chat_id=chat_id, **{setting: enabled})
             await session.execute(statement.on_conflict_do_update(

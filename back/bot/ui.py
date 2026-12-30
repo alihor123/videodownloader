@@ -1,6 +1,7 @@
 """Тексты и клавиатуры Telegram-бота."""
 
 from html import escape
+from types import SimpleNamespace
 
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
@@ -12,14 +13,15 @@ HELP = (
     "Пришли ссылку на видео или пост. Фото и видео соберу в альбом. "
     "Если у фотопоста доступна музыка, пришлю её отдельно.\n"
     "Чтобы выбрать качество видео или скачать аудио, отправь <code>all ссылка</code> "
-    "или нажми «Выбрать качество» во время загрузки.\n\n"
+    "или нажми «Выбрать качество» во время загрузки.\n"
+    "Настроить подпись к файлу можно в <code>/settings</code>.\n\n"
     "👥 <b>В группе</b>\n"
     '<a href="https://t.me/trueloaderbot?startgroup=true">Добавь меня в группу</a> и отправь команду.\n'
     "<code>/dl@trueloaderbot ссылка</code>: скачать видео или пост\n"
     "<code>/all@trueloaderbot ссылка</code>: выбрать качество видео или скачать аудио\n\n"
     "⚙️ <b>Для админов группы</b>\n"
     "Открой <code>/settings@trueloaderbot</code>, чтобы настроить автоскачивание, "
-    "удаление сообщений и упоминание отправителя.\n"
+    "удаление сообщений и подпись к файлу.\n"
     "При включённой приватности нужна админка группы, чтобы я видел обычные ссылки. "
     "Разреши <b>«Удаление сообщений»</b>, чтобы я убирал исходные команды и ссылки после появления карточки.\n\n"
     "🌐 <b>Поддерживаю</b>\n"
@@ -47,17 +49,17 @@ def error(text: str) -> str:
 
 def media_caption(
     title: str | None, sender=None, *, source_url: str | None = None, platform: str | None = None,
-    show_signature: bool = True,
+    show_signature: bool = True, show_title: bool = True, show_source: bool = True,
 ) -> str | None:
     lines = []
     title = (title or "").strip()[:300]
-    if title:
+    if title and show_title:
         lines.append(f"<b>{escape(title)}</b>")
     source_lines = []
     if sender is not None:
         name = f"@{sender.username}" if sender.username else sender.full_name[:60]
         source_lines.append(f"От {escape(name)}")
-    if source_url:
+    if source_url and show_source:
         platform = "x" if platform == "twitter" else platform
         label = f"Источник ({escape(platform)})" if platform else "Источник"
         source_lines.append(f'<a href="{escape(source_url, quote=True)}">{label}</a>')
@@ -66,6 +68,16 @@ def media_caption(
     if show_signature:
         lines.append(CAPTION)
     return "\n\n".join(lines) or None
+
+
+def caption_preview(chat, show_signature: bool = True) -> str:
+    sender = SimpleNamespace(username=None, full_name="Алексей") if chat.chat_id < 0 and chat.show_sender else None
+    caption = media_caption(
+        "Пример названия видео", sender,
+        source_url="https://www.youtube.com/watch?v=jNQXAC9IVRw", platform="youtube",
+        show_signature=show_signature, show_title=chat.show_title, show_source=chat.show_source,
+    )
+    return "<b>Пример подписи</b>\n" + (caption or "Файл будет без подписи.")
 
 
 def formats(info: dict, limit=LIMIT) -> list[dict]:
@@ -177,24 +189,32 @@ def group_choices(groups, page: int, has_next: bool) -> InlineKeyboardMarkup:
 
 
 def chat_settings_choices(chat, show_signature: bool | None = None) -> InlineKeyboardMarkup:
-    options = [
-        ("Автоскачивание", "auto_download", chat.auto_download),
-        ("Удалять исходное сообщение", "delete_source", chat.delete_source),
-        ("Упоминать отправителя", "show_sender", chat.show_sender),
-    ]
+    private = chat.chat_id > 0
+    options = []
+    if not private:
+        options.extend([
+            ("Автоскачивание", "auto_download", chat.auto_download),
+            ("Удалять исходное сообщение", "delete_source", chat.delete_source),
+            ("Упоминать отправителя", "show_sender", chat.show_sender),
+        ])
+    options.extend([
+        ("Текст публикации", "show_title", chat.show_title),
+        ("Источник", "show_source", chat.show_source),
+    ])
     if show_signature is not None:
         options.append(("Подпись бота", "signature", show_signature))
 
+    prefix = "caption" if private else "settings"
     rows = []
     for label, key, enabled in options:
         state = "ВКЛ" if enabled else "ВЫКЛ"
         rows.append([InlineKeyboardButton(
             text=f"{label} · {state}",
-            callback_data=f"settings:{chat.chat_id}:{key}:{int(not enabled)}",
+            callback_data=f"{prefix}:{chat.chat_id}:{key}:{int(not enabled)}",
         )])
     if show_signature is not None:
         rows.append([InlineKeyboardButton(text="К списку групп", callback_data="groups:0")])
-    rows.append([close_settings_button()])
+    rows.append([InlineKeyboardButton(text="Закрыть", callback_data="close_caption") if private else close_settings_button()])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 

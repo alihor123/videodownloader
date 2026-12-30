@@ -11,7 +11,7 @@ import httpx
 from aiogram import Bot, Dispatcher
 from aiogram.exceptions import TelegramForbiddenError
 from aiogram.filters import CommandObject
-from aiogram.types import BotFullInfo, Chat, ForumTopicCreated, InputMediaPhoto, Message, Update, User
+from aiogram.types import BotFullInfo, CallbackQuery, Chat, ForumTopicCreated, InputMediaPhoto, Message, Update, User
 
 from app import app
 from bot import ui
@@ -166,7 +166,7 @@ class TelegramTests(unittest.IsolatedAsyncioTestCase):
                 db = AsyncMock()
                 db.begin.return_value = 1
                 db.group_hides_caption.return_value = hidden
-                db.get_chat_settings.return_value = SimpleNamespace(show_sender=True)
+                db.get_chat_settings.return_value = SimpleNamespace(show_sender=True, show_title=True, show_source=True)
                 message.from_user = User(id=42, is_bot=False, first_name="Test", username="tester")
 
                 def respond(request):
@@ -328,13 +328,61 @@ class TelegramTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(execute.await_count, 5)
                 self.assertEqual(answer.await_count, 5)
 
+    async def test_private_settings_update_caption_preview_and_keep_group_preferences_separate(self):
+        with tempfile.TemporaryDirectory() as folder:
+            db = Storage(Path(folder) / "bot.db", owner_id=100)
+            await db.open()
+            try:
+                dialogs = Dialogs(settings, db)
+                dp = Dispatcher()
+                register_handlers(dp, dialogs)
+                private = Chat(id=42, type="private")
+                group = Chat(id=-200, type="supergroup")
+                user = User(id=42, is_bot=False, first_name="Test")
+                command = Message(message_id=1, date=datetime.now(timezone.utc), chat=private, text="/settings", from_user=user)
+                async with Bot("100:fake") as bot:
+                    with (patch.object(Message, "answer", new_callable=AsyncMock) as answer,
+                          patch.object(Message, "edit_text", new_callable=AsyncMock) as edit,
+                          patch.object(CallbackQuery, "answer", new_callable=AsyncMock)):
+                        await dp.feed_update(bot, Update(update_id=1, message=command))
+                        self.assertIn("Источник (youtube)", answer.await_args.args[0])
+                        self.assertEqual(len(answer.await_args.kwargs["reply_markup"].inline_keyboard), 3)
+                        callback = CallbackQuery(id="click", from_user=user, chat_instance="sample", message=command,
+                                                 data="caption:42:show_source:0")
+                        await dp.feed_update(bot, Update(update_id=2, callback_query=callback))
+                        self.assertNotIn("Источник (youtube)", edit.await_args.args[0])
+                        self.assertIn(ui.CAPTION, edit.await_args.args[0])
+                        await dp.feed_update(bot, Update(update_id=3, callback_query=callback.model_copy(
+                            update={"data": "caption:43:show_title:0"},
+                        )))
+                        edit.assert_awaited_once()
+                        self.assertTrue((await db.get_chat_settings(43)).show_title)
+
+                url = "https://youtu.be/uMDILUrRK-k"
+                self.assertNotIn(url, await Job(command, url).caption(db, "Видео"))
+                self.assertIn(url, await Job(command.model_copy(update={"chat": group}), url).caption(db, "Видео"))
+            finally:
+                await db.close()
+
+    async def test_text_post_is_preserved_when_all_footer_lines_are_disabled(self):
+        db = AsyncMock()
+        db.get_chat_settings.return_value = SimpleNamespace(show_sender=False, show_title=False, show_source=False)
+        db.group_hides_caption.return_value = True
+        message = AsyncMock(chat=Chat(id=-200, type="supergroup"))
+        status = AsyncMock()
+        job = Job(message, "https://x.com/author/status/123", status=status, info={"text": "Текст поста"})
+        await job.deliver_text(db)
+        self.assertEqual(status.edit_text.await_args.args[0], "Текст поста")
+
     async def test_group_settings_accept_both_admin_roles_and_block_signature_changes(self):
         db = AsyncMock()
         group = SimpleNamespace(chat_id=-200, title="Test", hide_caption=False)
         db.get_group.return_value = group
         db.get_chat_settings.return_value = SimpleNamespace(
-            chat_id=-200, auto_download=True, delete_source=False, show_sender=True,
+            chat_id=-200, auto_download=True, delete_source=False, show_sender=True, show_title=True, show_source=True,
         )
+        db.group_hides_caption.return_value = False
+        db.set_chat_setting.side_effect = lambda _, key, enabled: setattr(db.get_chat_settings.return_value, key, enabled)
         db.is_admin.side_effect = lambda user_id: user_id == 44
         dialogs = Dialogs(settings, db)
         bot = AsyncMock(id=100)
@@ -350,7 +398,7 @@ class TelegramTests(unittest.IsolatedAsyncioTestCase):
         message.from_user = User(id=43, is_bot=False, first_name="Test")
         await dialogs.settings_command(message, bot)
         buttons = message.answer.await_args.kwargs["reply_markup"].inline_keyboard
-        self.assertEqual(len(buttons), 4)
+        self.assertEqual(len(buttons), 6)
         self.assertEqual(buttons[-1][0].text, "Закрыть")
         self.assertEqual(buttons[0][0].callback_data, "settings:-200:auto_download:0")
 
@@ -364,6 +412,12 @@ class TelegramTests(unittest.IsolatedAsyncioTestCase):
         query.from_user = message.from_user
         await dialogs.settings_callback(query, bot)
         db.set_chat_setting.assert_awaited_once_with(-200, "auto_download", False)
+        query.data = "settings:-200:show_title:0"
+        await dialogs.settings_callback(query, bot)
+        preview = query.message.edit_text.await_args.args[0]
+        self.assertNotIn("Пример названия видео", preview)
+        self.assertIn("Источник (youtube)", preview)
+        self.assertIn(ui.CAPTION, preview)
 
         query.from_user = User(id=44, is_bot=False, first_name="Admin")
         query.data = "settings:-200:signature:0"
@@ -609,7 +663,9 @@ class TelegramTests(unittest.IsolatedAsyncioTestCase):
         db.is_admin.return_value = True
         db.get_group.return_value = SimpleNamespace(chat_id=-100, title="Группа", hide_caption=False)
         db.list_groups.return_value = [db.get_group.return_value]
-        db.get_chat_settings.return_value = SimpleNamespace(chat_id=-100, auto_download=False, delete_source=False, show_sender=True)
+        db.get_chat_settings.return_value = SimpleNamespace(
+            chat_id=-100, auto_download=False, delete_source=False, show_sender=True, show_title=True, show_source=True,
+        )
         await dialogs.message(message)
         markup = message.answer.await_args.kwargs["reply_markup"]
         self.assertEqual(markup.inline_keyboard[0][0].callback_data, query.data)
@@ -617,7 +673,7 @@ class TelegramTests(unittest.IsolatedAsyncioTestCase):
         db.set_group_caption_hidden.assert_not_awaited()
         query.message.edit_text.assert_awaited_once()
         keyboard = query.message.edit_text.await_args.kwargs["reply_markup"].inline_keyboard
-        self.assertEqual(keyboard[3][0].callback_data, "settings:-100:signature:0")
+        self.assertIn("settings:-100:signature:0", [row[0].callback_data for row in keyboard])
 
     async def test_oversize_stream(self):
         def respond(request):
